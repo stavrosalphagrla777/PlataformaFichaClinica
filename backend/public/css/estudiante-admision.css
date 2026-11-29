@@ -836,3 +836,13 @@ input[type=radio],input[type=checkbox] {
 @media (max-width: 760px) {
     .app .content, .app.sidebar-hidden .content { padding: 18px; }
 }
+
+
+/* COR-QA-001 INC-003: apariencia de controles deshabilitados */
+button:disabled,
+input[type=submit]:disabled,
+input[type=reset]:disabled,
+input[type=button]:disabled {
+    opacity: 0.55 !important;
+    cursor: not-allowed !important;
+}

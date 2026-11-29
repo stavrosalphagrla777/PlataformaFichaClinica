@@ -10,9 +10,25 @@
     let locked = cfg.editable !== true;
     let notified = false;
 
+    // COR-QA-001: sincronizar el estado visual con Laravel.
+    function syncCaseStatus(reason) {
+        const status = cfg.status === 'Entregada' || reason === 'submitted'
+            ? 'Entregada'
+            : cfg.status === 'Tiempo agotado' || reason === 'expired'
+                ? 'Tiempo agotado'
+                : locked || cfg.editable !== true
+                    ? 'Solo lectura'
+                    : cfg.status || 'En desarrollo';
+        cfg.status = status;
+        document.querySelectorAll('.case-status').forEach(label => {
+            label.textContent = status;
+        });
+    }
+
     function lock(reason = 'closed') {
         locked = true;
         cfg.editable = false;
+        syncCaseStatus(reason);
 
         if (notified) return;
 
@@ -84,7 +100,9 @@
                 Number.isFinite(deadline) &&
                 Date.now() >= deadline;
 
-            if (expired) {
+            if (cfg.status === 'Entregada') {
+                lock('submitted');
+            } else if (expired) {
                 lock('expired');
             } else if (!isEditable()) {
                 lock('closed');
@@ -92,7 +110,9 @@
 
             if (!isEditable()) {
                 if (el) {
-                    el.textContent = expired
+                    el.textContent = cfg.status === 'Entregada'
+                        ? 'Ficha entregada - disponible solo para consulta'
+                        : expired
                         ? 'Tiempo agotado - esta ficha ya no admite cambios'
                         : 'Ficha de solo lectura - no admite cambios';
 

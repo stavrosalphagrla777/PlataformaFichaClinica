@@ -69,6 +69,7 @@ class ThirdYearController extends Controller
             'codigo' => $code,
             'section' => $section,
             'editable' => FourthYear::editable($record),
+            'status' => FourthYear::status($record, $record->assignment),
             'expires_at' => $expiresAt->toIso8601String(),
             'snapshot' => $saved ? json_decode($saved->payload, true) : null,
             'usuario' => $request->user()->name,
