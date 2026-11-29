@@ -78,7 +78,7 @@
                                       <option value="{{ $rubric->id }}" data-nivel="{{ $rubric->nivel }}">{{ $rubric->nombre }} ({{ $rubric->nivel }})</option>
                                     @endforeach</select>
                                     <small id="rubricHint" class="assignment-hint">Elige una pauta guardada. La selección se aplica únicamente a esta asignación y no cambia las fichas anteriores.</small>
-                                    <a href="{{ route('preview.docente.rubricas') }}">Ver y administrar pautas disponibles</a>
+                                    <a class="assignment-rubric-link" href="{{ route('preview.docente.rubricas') }}">Ver y administrar pautas disponibles</a>
                                 </div>
                                 <div class="form-field"><label for="inicio">Inicio de disponibilidad *</label><input
                                         type="datetime-local" id="inicio" required></div>

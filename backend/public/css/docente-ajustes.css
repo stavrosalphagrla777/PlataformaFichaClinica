@@ -94,3 +94,10 @@
 .case-segment-panel textarea{width:100%;min-height:92px;resize:vertical;background:#fff;border:1px solid #cddbec;border-radius:7px;padding:11px 13px;box-sizing:border-box;font:inherit;line-height:1.5}
 .case-segment-panel textarea:focus{outline:none;border-color:#166aac;box-shadow:0 0 0 3px #166aac1c}
 @media(max-width:700px){.case-segment-panel{padding:15px}.case-segment-panel .form-grid{display:grid;grid-template-columns:1fr}}
+/* OBS-ASIG-01: delimitar el área interactiva del enlace de pautas. */
+.assignment-rubric-link {
+    align-self: flex-start;
+    display: inline-block;
+    width: fit-content;
+    max-width: 100%;
+}
