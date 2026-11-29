@@ -1,4 +1,20 @@
+/* COR-QA-001: control de edición de fichas CESFAM. */
+function cesCanEdit() {
+  const ctx = window.fichaThirdYear;
 
+  // Conserva el funcionamiento del modo demostración.
+  if (!ctx) return true;
+
+  if (ctx.editable !== true) return false;
+
+  if (window.FichaEditability) {
+    return window.FichaEditability.isEditable();
+  }
+
+  const deadline = Date.parse(ctx.expires_at);
+
+  return !Number.isFinite(deadline) || Date.now() < deadline;
+}
 document.addEventListener('DOMContentLoaded', () => {
   // Control global de menú para todas las vistas CESFAM.
   const shell = document.getElementById('appShell');
@@ -71,7 +87,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function syncEva() {
     if (!eva || !evaCheck) return;
 
-    eva.disabled = !evaCheck.checked;
+    eva.disabled = !cesCanEdit() || !evaCheck.checked;
 
     if (evaValue) {
       evaValue.textContent = evaCheck.checked
@@ -91,10 +107,14 @@ document.addEventListener('DOMContentLoaded', () => {
   syncEva();
 
   // Guardado local.
-  const message = document.getElementById('cesMessage');
+const message = document.getElementById('cesMessage');
 
-  form.addEventListener(window.fichaThirdYear ? 'ces-local-save' : 'submit', (event) => {
+form.addEventListener(window.fichaThirdYear ? 'ces-local-save' : 'submit', (event) => {
     event.preventDefault();
+
+    // COR-QA-001: impedir guardados en fichas cerradas.
+    if (!cesCanEdit()) return;
+
     calc();
 
     const data = {};
@@ -144,14 +164,17 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   clearBtn?.addEventListener('click', () => {
-    if (!modal) return;
+    if (!modal || !cesCanEdit()) return;
 
     focusBeforeModal = document.activeElement;
     modal.hidden = false;
     cancel?.focus();
   });
 
-  cancel?.addEventListener('click', closeModal);
+    cancel?.addEventListener('click', closeModal);
+
+  // COR-QA-001: cerrar el modal cuando la ficha se bloquea.
+  document.addEventListener('ficha:locked', closeModal);
 
   modal?.addEventListener('click', (event) => {
     if (event.target === modal) closeModal();
@@ -181,6 +204,12 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   confirm?.addEventListener('click', () => {
+    // COR-QA-001: impedir la limpieza de fichas cerradas.
+    if (!cesCanEdit()) {
+      closeModal();
+      return;
+    }
+
     form.reset();
 
     try {
@@ -574,7 +603,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const radio = definitions[type].radio;
     return !radio || selectedValue(radio) === 'si';
   };
-
   function createRow(type, row, index) {
     const definition = definitions[type];
     const tr = document.createElement('tr');
@@ -588,7 +616,7 @@ document.addEventListener('DOMContentLoaded', () => {
       input.placeholder =
         definition.placeholders[columnIndex];
 
-      input.disabled = !isEnabled(type);
+      input.disabled = !cesCanEdit() || !isEnabled(type);
 
       input.setAttribute(
         'aria-label',
@@ -596,6 +624,11 @@ document.addEventListener('DOMContentLoaded', () => {
       );
 
       input.addEventListener('input', () => {
+        if (!cesCanEdit() || !isEnabled(type)) {
+          input.value = tables[type][index][fieldName] || '';
+          return;
+        }
+
         tables[type][index][fieldName] = input.value;
       });
 
@@ -609,7 +642,7 @@ document.addEventListener('DOMContentLoaded', () => {
     remove.type = 'button';
     remove.className = 'ces-ant-remove';
     remove.textContent = 'Eliminar';
-    remove.disabled = !isEnabled(type);
+    remove.disabled = !cesCanEdit() || !isEnabled(type);
 
     remove.setAttribute(
       'aria-label',
@@ -617,6 +650,8 @@ document.addEventListener('DOMContentLoaded', () => {
     );
 
     remove.addEventListener('click', () => {
+      if (!cesCanEdit() || !isEnabled(type)) return;
+
       tables[type].splice(index, 1);
       renderTable(type);
     });
@@ -626,6 +661,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     return tr;
   }
+
 
   function renderTable(type) {
     const definition = definitions[type];
@@ -643,7 +679,7 @@ document.addEventListener('DOMContentLoaded', () => {
     );
 
     if (addButton) {
-      addButton.disabled = !enabled;
+      addButton.disabled = !cesCanEdit() || !enabled;
     }
 
     if (!tables[type].length) {
@@ -678,7 +714,7 @@ document.addEventListener('DOMContentLoaded', () => {
     button.addEventListener('click', () => {
       const type = button.dataset.addRow;
 
-      if (!definitions[type] || !isEnabled(type)) {
+      if (!cesCanEdit() || !definitions[type] || !isEnabled(type)) {
         return;
       }
 
@@ -715,9 +751,11 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
-  // Guardar todas las tablas junto con el formulario.
-  // El controlador general guarda los campos normales.
+    // Guardar todas las tablas junto con el formulario.
+    // El controlador general guarda los campos normales.
   form.addEventListener(window.fichaThirdYear ? 'ces-local-save' : 'submit', () => {
+    if (!cesCanEdit()) return;
+
     const data = {};
 
     for (const type of Object.keys(definitions)) {
@@ -744,7 +782,9 @@ document.addEventListener('DOMContentLoaded', () => {
     'cesClearConfirm'
   );
 
-  clearConfirm?.addEventListener('click', () => {
+    clearConfirm?.addEventListener('click', () => {
+    if (!cesCanEdit()) return;
+
     for (const type of Object.keys(tables)) {
       tables[type] = [];
     }

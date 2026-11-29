@@ -16,6 +16,13 @@
         /* Identificación visual acordada 17/11: no sustituye los colores de alertas clínicas. */
         label[for="frecuenciaCardiaca"] { color:#a61d24; font-weight:700; }
         label[for="temperatura"] { color:#155bb0; font-weight:700; }
+
+        /* OBS-SV-01: respetar la visibilidad del panel de recuperación. */
+        #signosVerificacionPanel[hidden],
+        #verificarGuardado[hidden],
+        #descartarBorradorSignos[hidden] {
+            display: none !important;
+        }
     </style>
 </head>
 
@@ -203,6 +210,21 @@
                     </div>
                 </form>
 
+                <!-- OBS-SV-01: consulta de guardado pendiente -->
+                <div id="signosVerificacionPanel" class="form-actions" hidden>
+                    <p id="signosVerificacionMensaje" role="status" aria-live="polite">
+                        Existe un registro pendiente de verificación.
+                    </p>
+
+                    <button type="button" class="btn btn-light" id="verificarGuardado">
+                        Verificar guardado
+                    </button>
+
+                    <button type="button" class="btn btn-light" id="descartarBorradorSignos" hidden disabled>
+                        Descartar borrador local
+                    </button>
+                </div>
+
                 <!-- Historial y gráfico -->
                 <section class="vitals-dashboard">
                     <div class="vitals-panel">
@@ -284,6 +306,89 @@
             let grafico = null;
             let graficoGlasgow = null;
             let registroEditando = null;
+            // OBS-SV-01: exponer el contexto de edición al borrador.
+            function actualizarContextoEdicion() {
+                if (registroEditando === null) {
+                    delete form.dataset.signosRegistroEditando;
+                } else {
+                    form.dataset.signosRegistroEditando =
+                        String(registroEditando);
+                }
+            }
+
+            // COR-QA-001: controlar guardados simultáneos.
+            let guardandoRegistro = false;
+
+            // OBS-SV-01: impedir nuevas modificaciones después
+            // de recuperar un guardado confirmado.
+            let signosRequiereRecarga = false;
+
+            // COR-QA-001: comprobar si la ficha permite modificaciones.
+            function signosCanEdit() {
+                if (!window.__FICHA_4TO) return true;
+                return window.Ficha4toBridge?.isEditable?.() === true;
+            }
+
+            // OBS-SV-01: identificar operaciones pendientes de verificación.
+            function signosTieneGuardadoPendiente() {
+                return !!window.__FICHA_4TO &&
+                    window.Ficha4toBridge?.hasPendingSave === true;
+            }
+
+            function requireSignosEditable() {
+                if (!signosCanEdit()) {
+                    mostrarMensaje(
+                        'La ficha clínica está cerrada o su tiempo ha expirado.',
+                        'error'
+                    );
+                    return false;
+                }
+
+                // OBS-SV-01: impedir modificaciones mientras
+                // exista un borrador incompatible sin resolver.
+                if (
+                    window.__FICHA_4TO &&
+                    window.Ficha4toBridge?.draftRecoveryRequired === true
+                ) {
+                    mostrarMensaje(
+                        'Existe un borrador local que requiere resolución antes de continuar.',
+                        'error'
+                    );
+
+                    return false;
+                }
+
+                if (signosRequiereRecarga) {
+                    mostrarMensaje(
+                        'El guardado fue confirmado. Recarga la página antes de continuar.',
+                        'error'
+                    );
+                    return false;
+                }
+
+                // OBS-SV-01: impedir modificaciones hasta verificar
+                // el resultado de una operación anterior.
+                if (signosTieneGuardadoPendiente()) {
+                    mostrarMensaje(
+                        'Existe un guardado pendiente de verificación. No repitas ni modifiques el registro.',
+                        'error'
+                    );
+                    return false;
+                }
+
+                if (
+                    window.__FICHA_4TO &&
+                    window.Ficha4toBridge?.verificationInProgress === true
+                ) {
+                    mostrarMensaje(
+                        'La verificación del guardado está en curso.',
+                        'error'
+                    );
+                    return false;
+                }
+
+                return true;
+            }
 
             // Casos de demostración
             const casos = {
@@ -420,13 +525,84 @@
             }
 
             let siguienteId = Math.max(0, ...registros.map(r => Number(r.id) || 0)) + 1;
+                        // OBS-SV-01: reconstruir el historial confirmado sin repetir el guardado.
+            function recuperarHistorialConfirmado(payload) {
+                let recuperados;
 
-            function persistir() {
                 try {
-                    sessionStorage.setItem(storageKey, JSON.stringify(registros));
+                    recuperados = JSON.parse(payload);
+
+                    if (!Array.isArray(recuperados)) {
+                        return false;
+                    }
+
+                    if (recuperados.some(registro =>
+                        !registro ||
+                        typeof registro !== 'object' ||
+                        !Number.isSafeInteger(registro.id) ||
+                        registro.id <= 0
+                    )) {
+                        return false;
+                    }
+
+                    const ids = recuperados.map(registro => registro.id);
+
+                    if (new Set(ids).size !== ids.length) {
+                        return false;
+                    }
                 } catch (error) {
-                    console.warn('No fue posible conservar los registros temporalmente.', error);
+                    console.warn(
+                        'No fue posible interpretar el historial confirmado:',
+                        error
+                    );
+                    return false;
                 }
+
+                registros = recuperados;
+
+                siguienteId = Math.max(
+                    0,
+                    ...registros.map(r => Number(r.id) || 0)
+                ) + 1;
+
+                registroEditando = null;
+                actualizarContextoEdicion();
+                $('guardarRegistro').textContent = 'Guardar registro';
+
+                renderHistorial();
+                actualizarGrafico();
+                actualizarGraficoGlasgow();
+                actualizarIndicadores();
+
+                return true;
+            }
+
+            // OBS-SV-01: confirmar la persistencia antes de actualizar el historial.
+            async function persistir(datos = registros) {
+                if (!requireSignosEditable()) {
+                    throw new Error(
+                        'La ficha no permite modificaciones.'
+                    );
+                }
+
+                const payload = JSON.stringify(datos);
+
+                if (window.__FICHA_4TO) {
+                    const bridge = window.Ficha4toBridge;
+
+                    if (typeof bridge?.saveConfirmed !== 'function') {
+                        throw new Error(
+                            'El mecanismo de guardado confirmado no está disponible.'
+                        );
+                    }
+
+                    await bridge.saveConfirmed(payload);
+                    return true;
+                }
+
+                // Conservar la persistencia local del modo demostración.
+                sessionStorage.setItem(storageKey, payload);
+                return true;
             }
 
             // Lectura y validación de números
@@ -457,6 +633,150 @@
             function mostrarMensaje(texto, tipo = 'success') {
                 message.textContent = texto;
                 message.style.color = tipo === 'error' ? '#b91c1c' : '#166534';
+            }
+
+            // OBS-SV-01: mostrar el estado de verificación pendiente.
+            function actualizarPanelVerificacion() {
+                const panel = $('signosVerificacionPanel');
+                const boton = $('verificarGuardado');
+                const descartar = $('descartarBorradorSignos');
+                const bridge = window.Ficha4toBridge;
+
+                const pendiente = signosTieneGuardadoPendiente();
+                const recuperacion =
+                    bridge?.draftRecoveryRequired === true;
+
+                panel.hidden =
+                    !pendiente &&
+                    !signosRequiereRecarga &&
+                    !recuperacion;
+
+                boton.hidden = !pendiente;
+
+                boton.disabled =
+                    !pendiente ||
+                    guardandoRegistro ||
+                    bridge?.verificationInProgress === true;
+
+                descartar.hidden = !recuperacion || pendiente;
+
+                descartar.disabled =
+                    pendiente ||
+                    guardandoRegistro ||
+                    signosRequiereRecarga ||
+                    bridge?.canDiscardInvalidDraft !== true;
+            }
+
+            // OBS-SV-01: descartar exclusivamente un borrador local
+            // incompatible, previa confirmación del estudiante.
+            function resolverBorradorSignos() {
+                const bridge = window.Ficha4toBridge;
+                const mensaje = $('signosVerificacionMensaje');
+
+                if (
+                    guardandoRegistro ||
+                    signosRequiereRecarga ||
+                    bridge?.canDiscardInvalidDraft !== true
+                ) {
+                    return;
+                }
+
+                const confirmado = window.confirm(
+                    '¿Deseas descartar el borrador local incompatible? ' +
+                    'Se perderán sus cambios no guardados, pero se conservarán ' +
+                    'los registros clínicos guardados en el servidor.'
+                );
+
+                if (!confirmado) return;
+
+                if (bridge.discardInvalidDraft() !== true) {
+                    mensaje.textContent =
+                        'No fue posible descartar el borrador local. ' +
+                        'Se conserva la protección. Recarga la página o informa al docente.';
+
+                    actualizarPanelVerificacion();
+                    return;
+                }
+
+                window.location.reload();
+            }
+
+            // OBS-SV-01: verificar mediante GET, sin repetir el PUT.
+            async function verificarGuardadoPendiente() {
+                const bridge = window.Ficha4toBridge;
+                const boton = $('verificarGuardado');
+                const mensaje = $('signosVerificacionMensaje');
+
+                if (
+                    guardandoRegistro ||
+                    !signosTieneGuardadoPendiente() ||
+                    bridge?.verificationInProgress === true
+                ) {
+                    return;
+                }
+
+                if (typeof bridge?.verifyConfirmedSave !== 'function') {
+                    mensaje.textContent =
+                        'El mecanismo de verificación no está disponible.';
+                    return;
+                }
+
+                boton.disabled = true;
+                mensaje.textContent =
+                    'Verificando el registro en el servidor...';
+
+                try {
+                    const resultado = await bridge.verifyConfirmedSave();
+
+                    if (!resultado) {
+                        mensaje.textContent =
+                            'No fue posible confirmar el registro. No repitas el guardado. Puedes verificar nuevamente o informar al docente.';
+                        return;
+                    }
+
+                    // OBS-SV-01: solicitar recarga cuando
+                    // la operación pendiente esté resuelta.
+                    signosRequiereRecarga =
+                        resultado.pendingCleared === true;
+
+                    if (!recuperarHistorialConfirmado(resultado.payload)) {
+                        mensaje.textContent =
+                            'El servidor confirmó el guardado, pero no fue posible reconstruir el historial. Recarga la página.';
+                        return;
+                    }
+
+                    // OBS-SV-01: distinguir la confirmación del servidor
+                    // de la limpieza del almacenamiento local.
+                    if (resultado.pendingCleared !== true) {
+                        mensaje.textContent =
+                            'El registro fue confirmado en el servidor, pero existe información local pendiente de resolver. No repitas el guardado. Puedes verificar nuevamente o informar al docente.';
+
+                        mostrarMensaje(
+                            'Registro confirmado. Limpieza local pendiente.',
+                            'error'
+                        );
+
+                        return;
+                    }
+
+                    mensaje.textContent =
+                        'Registro confirmado correctamente en el servidor. Recarga la página antes de continuar.';
+
+                    mostrarMensaje(
+                        'Registro recuperado correctamente. Recarga la página antes de continuar.'
+                    );
+
+                } catch (error) {
+                    console.error(
+                        'Error al verificar signos vitales:',
+                        error
+                    );
+
+                    mensaje.textContent =
+                        'No fue posible completar la verificación. Revisa tu conexión.';
+                } finally {
+                    actualizarPanelVerificacion();
+                }
             }
 
             // Clasificación de presión arterial
@@ -755,7 +1075,19 @@
                     editar.type = 'button';
                     editar.className = 'vitals-edit';
                     editar.textContent = 'Editar';
-                    editar.addEventListener('click', () => editarRegistro(registro.id));
+
+                    // COR-QA-001 / OBS-SV-01:
+                    // proteger la edición de registros históricos.
+                    editar.disabled =
+                        !signosCanEdit() ||
+                        guardandoRegistro ||
+                        signosTieneGuardadoPendiente() ||
+                        signosRequiereRecarga ||
+                        window.Ficha4toBridge?.verificationInProgress === true;
+                    editar.addEventListener('click', () => {
+                        if (!requireSignosEditable()) return;
+                        editarRegistro(registro.id);
+                    });
 
                     acciones.appendChild(editar);
                     fila.appendChild(acciones);
@@ -925,8 +1257,15 @@
             }
 
             // Guardar o actualizar registro
-            form.addEventListener('submit', function(event) {
+            form.addEventListener('submit', async function(event) {
                 event.preventDefault();
+
+                // COR-QA-001: impedir guardar registros de una ficha cerrada.
+                if (!requireSignosEditable()) return;
+
+                // COR-QA-001: impedir guardados simultáneos.
+                if (guardandoRegistro) return;
+
                 actualizarIndicadores();
 
                 if (!form.reportValidity()) {
@@ -987,36 +1326,163 @@
                     observaciones: form.querySelector('[name="observaciones"]').value.trim()
                 };
 
-                if (registroEditando !== null) {
-                    const indice = registros.findIndex(r => r.id === registroEditando);
+                // COR-QA-001: preparar el historial sin modificar los registros confirmados.
+                if (!requireSignosEditable()) return;
+
+                const registrosPropuestos = [...registros];
+                const esEdicion = registroEditando !== null;
+
+                if (esEdicion) {
+                    const indice = registrosPropuestos.findIndex(r => r.id === registroEditando);
                     if (indice < 0) {
                         mostrarMensaje('No se encontró el registro que deseas editar.', 'error');
                         return;
                     }
-                    registro.fecha = registros[indice].fecha;
-                    registros[indice] = registro;
-                    mostrarMensaje('Registro actualizado correctamente.');
+                    registro.fecha = registrosPropuestos[indice].fecha;
+                    registrosPropuestos[indice] = registro;
                 } else {
-                    registros.push(registro);
-                    siguienteId++;
-                    mostrarMensaje('Registro agregado al historial correctamente.');
+                    registrosPropuestos.push(registro);
                 }
 
+                // COR-QA-001 / OBS-SV-02: proteger los controles durante el guardado.
+                const controlesGuardado = [
+                    ...form.querySelectorAll('input:not([type="hidden"]), select, textarea'),
+                    $('guardarRegistro'),
+                    $('clearButton'),
+                    $('nuevoRegistro'),
+                    $('confirmClear'),
+                    ...document.querySelectorAll('.vitals-edit')
+                ].filter(Boolean);
+
+                const estadosControles = controlesGuardado.map(control => ({
+                    control,
+                    disabled: control.disabled
+                }));
+
+                guardandoRegistro = true;
+
+                controlesGuardado.forEach(control => {
+                    control.disabled = true;
+                });
+
+                 try {
+                    await persistir(registrosPropuestos);
+                } catch (error) {
+                    console.error('Error al guardar signos vitales:', error);
+
+                    let mensajeError;
+
+                    // OBS-SV-01: distinguir rechazos definitivos
+                    // de operaciones pendientes de verificación.
+                    if (error?.definitiveRejection === true) {
+                        if (error.httpStatus === 409) {
+                            signosRequiereRecarga = true;
+                            protegerControlesSignos();
+
+                            mensajeError =
+                                'El contexto de la ficha ha cambiado. Recarga la página antes de continuar.';
+
+                            $('signosVerificacionMensaje').textContent =
+                                mensajeError;
+                        } else if (!signosCanEdit()) {
+                            mensajeError =
+                                'La ficha está cerrada. El guardado fue rechazado.';
+                        } else {
+                            mensajeError =
+                                error.message ||
+                                'El servidor rechazó el guardado. Revisa los datos ingresados.';
+                        }
+
+                        if (signosTieneGuardadoPendiente()) {
+                            protegerControlesSignos();
+
+                            $('signosVerificacionMensaje').textContent =
+                                mensajeError +
+                                ' Existe información local pendiente de resolver. Informa al docente.';
+                        }
+                    } else if (signosTieneGuardadoPendiente()) {
+                        protegerControlesSignos();
+
+                        mensajeError =
+                            'No fue posible confirmar el guardado. No repitas el registro. Utiliza Verificar guardado.';
+
+                        $('signosVerificacionMensaje').textContent =
+                            mensajeError;
+                    } else {
+                        mensajeError =
+                            'No fue posible completar el guardado. Revisa los datos o informa al docente.';
+                    }
+
+                    mostrarMensaje(mensajeError, 'error');
+                    return;
+                } finally {
+                    guardandoRegistro = false;
+
+                    // COR-QA-001 / OBS-SV-01 / OBS-SV-02:
+                    // restaurar solo si la ficha sigue vigente
+                    // y no existe un guardado pendiente.
+                    const editableAhora =
+                        signosCanEdit() &&
+                        !signosTieneGuardadoPendiente() &&
+                        !signosRequiereRecarga &&
+                        window.Ficha4toBridge?.draftRecoveryRequired !== true;
+
+                    estadosControles.forEach(({ control, disabled }) => {
+                        control.disabled = !editableAhora || disabled;
+                    });
+
+                    actualizarPanelVerificacion();
+                }
+
+                registros = registrosPropuestos;
+
+                if (!esEdicion) siguienteId++;
+
                 registroEditando = null;
+                actualizarContextoEdicion();
                 $('guardarRegistro').textContent = 'Guardar registro';
-                persistir();
+
                 renderHistorial();
                 actualizarGrafico();
                 actualizarGraficoGlasgow();
                 actualizarIndicadores();
+
+                // OBS-SV-01: distinguir el guardado confirmado
+                // de la limpieza pendiente del navegador.
+                if (signosTieneGuardadoPendiente()) {
+                    protegerControlesSignos();
+
+                    $('signosVerificacionMensaje').textContent =
+                        'El registro fue guardado en el servidor, pero queda información local pendiente de resolver. No repitas el guardado. Utiliza Verificar guardado.';
+
+                    mostrarMensaje(
+                        'Registro confirmado. Limpieza local pendiente.',
+                        'error'
+                    );
+
+                    actualizarPanelVerificacion();
+                } else {
+                    mostrarMensaje(
+                        esEdicion
+                            ? 'Registro actualizado correctamente.'
+                            : 'Registro agregado al historial correctamente.'
+                    );
+                }
             });
 
             // Editar registro existente
             function editarRegistro(id) {
+                // COR-QA-001: impedir editar registros de una ficha cerrada.
+                if (!requireSignosEditable()) return;
+
+                // COR-QA-001: impedir editar durante un guardado.
+                if (guardandoRegistro) return;
+
                 const registro = registros.find(r => r.id === id);
                 if (!registro) return;
 
                 registroEditando = id;
+                actualizarContextoEdicion();
 
                 const valores = {
                     frecuenciaCardiaca: registro.fc,
@@ -1028,7 +1494,8 @@
                     hemoglucotest: registro.hgt,
                     glasgow: registro.glasgow,
                     peso: registro.peso,
-                    talla: registro.talla
+                    talla: registro.talla,
+                    imc: registro.imc
                 };
 
                 Object.entries(valores).forEach(([idCampo, valor]) => {
@@ -1036,8 +1503,12 @@
                 });
 
                 form.querySelector('[name="observaciones"]').value = registro.observaciones || '';
-                $('guardarRegistro').textContent = 'Actualizar registro';
+                 $('guardarRegistro').textContent = 'Actualizar registro';
                 actualizarIndicadores();
+
+                // OBS-SV-01: notificar el cambio de contexto y valores.
+                form.dispatchEvent(new Event('signos:borrador-modificado'));
+
                 mostrarMensaje('Editando registro del ' + registro.fecha);
                 form.scrollIntoView({
                     behavior: 'smooth',
@@ -1047,10 +1518,21 @@
 
             // Preparar nuevo registro
             function nuevoRegistro() {
+                // COR-QA-001: impedir nuevos registros de una ficha cerrada.
+                if (!requireSignosEditable()) return;
+
+                // COR-QA-001: impedir nuevos registros durante un guardado.
+                if (guardandoRegistro) return;
+
                 registroEditando = null;
+                actualizarContextoEdicion();
                 form.reset();
                 $('guardarRegistro').textContent = 'Guardar registro';
                 actualizarIndicadores();
+
+                // OBS-SV-01: notificar el nuevo estado del formulario.
+                form.dispatchEvent(new Event('signos:borrador-modificado'));
+
                 mostrarMensaje('Nuevo registro listo para ingresar.');
                 form.scrollIntoView({
                     behavior: 'smooth',
@@ -1058,8 +1540,90 @@
                 });
                 $('frecuenciaCardiaca').focus();
             }
+            // OBS-SV-01: validar el contexto de edición recuperado.
+            function recuperarContextoEdicion(id) {
+                if (
+                    !signosCanEdit() ||
+                    guardandoRegistro ||
+                    signosTieneGuardadoPendiente() ||
+                    window.Ficha4toBridge?.verificationInProgress === true
+                ) {
+                    return false;
+                }
+
+                if (id !== null) {
+                    if (
+                        !Number.isSafeInteger(id) ||
+                        id <= 0 ||
+                        !registros.some(registro => registro.id === id)
+                    ) {
+                        return false;
+                    }
+                }
+                registroEditando = id;
+                actualizarContextoEdicion();
+
+                $('guardarRegistro').textContent =
+                    id === null
+                        ? 'Guardar registro'
+                        : 'Actualizar registro';
+
+                return true;
+            }
+
+            // OBS-SV-01: permitir que el adaptador valide
+            // el contexto antes de restaurar el borrador.
+            form.addEventListener('signos:recuperar-contexto', event => {
+                const contexto = event.detail;
+
+                if (
+                    !contexto ||
+                    typeof contexto !== 'object' ||
+                    !Object.prototype.hasOwnProperty.call(
+                        contexto,
+                        'registroEditando'
+                    )
+                ) {
+                    return;
+                }
+
+                contexto.aceptado = recuperarContextoEdicion(
+                    contexto.registroEditando
+                );
+            });
+
+            // OBS-SV-01: actualizar indicadores después de recuperar el borrador.
+            form.addEventListener('signos:borrador-recuperado', () => {
+                actualizarIndicadores();
+            });
 
             $('nuevoRegistro').addEventListener('click', nuevoRegistro);
+
+            // OBS-SV-01: verificar el guardado sin repetir la escritura.
+            $('verificarGuardado').addEventListener(
+                'click',
+                verificarGuardadoPendiente
+            );
+
+            // OBS-SV-01: resolver un borrador local incompatible.
+            $('descartarBorradorSignos').addEventListener(
+                'click',
+                resolverBorradorSignos
+            );
+
+            form.addEventListener(
+                'signos:recuperacion-requerida',
+                () => {
+                    protegerControlesSignos();
+
+                    $('signosVerificacionMensaje').textContent =
+                        window.Ficha4toBridge?.canDiscardInvalidDraft === true
+                            ? 'Existe un borrador local incompatible. Puedes descartarlo sin eliminar los registros guardados en el servidor.'
+                            : 'No fue posible recuperar el borrador local. Recarga la página o informa al docente.';
+
+                    actualizarPanelVerificacion();
+                }
+            );
 
             // Modal para limpiar formulario
             const modal = $('clearModal');
@@ -1069,7 +1633,20 @@
                 document.body.style.overflow = '';
             }
 
+            // COR-QA-001: cerrar el modal al bloquearse la ficha.
+            document.addEventListener('ficha:locked', () => {
+                if (!modal.hidden) cerrarModal();
+
+                actualizarPanelVerificacion();
+            });
+
             $('clearButton').addEventListener('click', function() {
+                // COR-QA-001: impedir limpiar una ficha cerrada.
+                if (!requireSignosEditable()) return;
+
+                // COR-QA-001: impedir limpiar durante un guardado.
+                if (guardandoRegistro) return;
+
                 modal.hidden = false;
                 document.body.style.overflow = 'hidden';
                 $('cancelClear').focus();
@@ -1078,10 +1655,27 @@
             $('cancelClear').addEventListener('click', cerrarModal);
 
             $('confirmClear').addEventListener('click', function() {
+                // COR-QA-001: impedir confirmar la limpieza de una ficha cerrada.
+                if (!requireSignosEditable()) {
+                    cerrarModal();
+                    return;
+                }
+
+                // COR-QA-001: impedir confirmar la limpieza durante un guardado.
+                if (guardandoRegistro) {
+                    cerrarModal();
+                    return;
+                }
+
                 registroEditando = null;
+                actualizarContextoEdicion();
                 form.reset();
                 $('guardarRegistro').textContent = 'Guardar registro';
                 actualizarIndicadores();
+
+                // OBS-SV-01: notificar la limpieza confirmada.
+                form.dispatchEvent(new Event('signos:borrador-modificado'));
+
                 mostrarMensaje('Formulario limpiado.');
                 cerrarModal();
             });
@@ -1099,6 +1693,38 @@
             crearGrafico();
             crearGraficoGlasgow();
             actualizarIndicadores();
+
+            // OBS-SV-01: proteger los controles de modificación
+            // sin impedir la consulta del historial y los gráficos.
+            function protegerControlesSignos() {
+                const controlesProtegidos = [
+                    ...form.querySelectorAll(
+                        'input:not([type="hidden"]), select, textarea'
+                    ),
+                    $('guardarRegistro'),
+                    $('clearButton'),
+                    $('nuevoRegistro'),
+                    $('confirmClear'),
+                    ...document.querySelectorAll('.vitals-edit')
+                ].filter(Boolean);
+
+                controlesProtegidos.forEach(control => {
+                    control.disabled = true;
+                });
+            }
+
+            // OBS-SV-01: conservar la protección después de recargar
+            // una ficha con un guardado pendiente de verificación.
+            if (signosTieneGuardadoPendiente()) {
+                protegerControlesSignos();
+
+                mostrarMensaje(
+                    'Existe un guardado pendiente de verificación. No repitas el registro.',
+                    'error'
+                );
+            }
+
+            actualizarPanelVerificacion();
         });
     </script>
 <script src="{{ asset('js/estudiante/tiempo-restante.js') }}" defer></script>@include('shared.app-extras')

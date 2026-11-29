@@ -2097,30 +2097,70 @@
             const modal = $('destinoModal');
             let pendiente = null;
 
+
             function aviso(msg, error = false) {
                 const e = $('mensajeDestino');
                 e.textContent = msg;
                 e.className = 'anamnesis-message dest-message show ' + (error ? 'error' : 'ok');
             }
 
+            // COR-QA-001: comprobar la vigencia de la ficha de destino.
+            function destinoCanEdit() {
+                if (!window.__FICHA_4TO) return true;
+
+                return window.Ficha4toBridge?.isEditable?.() === true;
+            }
+
+            function requireDestinoEditable() {
+                if (destinoCanEdit()) return true;
+
+                aviso(
+                    'Ficha cerrada: no se permiten modificaciones ni entregas.',
+                    true
+                );
+
+                return false;
+            }
+
+
             function cerrarModal() {
                 modal.hidden = true;
                 pendiente = null;
             }
 
+            // COR-QA-001: cancelar confirmaciones pendientes al cerrar la ficha.
+            document.addEventListener('ficha:locked', () => {
+                if (!modal.hidden) {
+                    cerrarModal();
+                }
+            });
+
             function confirmar(titulo, texto, fn) {
+
+                // COR-QA-001: impedir confirmaciones en fichas cerradas.
+                if (!requireDestinoEditable()) return;
+
                 $('destinoModalTitulo').textContent = titulo;
                 $('destinoModalTexto').textContent = texto;
                 pendiente = fn;
                 modal.hidden = false;
                 $('destinoModalCancelar').focus();
             }
+
             $('destinoModalCancelar').addEventListener('click', cerrarModal);
+
             $('destinoModalConfirmar').addEventListener('click', () => {
+                // COR-QA-001: comprobar vigencia antes de ejecutar la confirmación.
+                if (!requireDestinoEditable()) {
+                    cerrarModal();
+                    return;
+                }
+
                 const fn = pendiente;
                 cerrarModal();
                 if (fn) fn();
             });
+
             modal.addEventListener('click', e => {
                 if (e.target === modal) cerrarModal();
             });
@@ -2137,28 +2177,66 @@
                 };
             }
 
+
             async function guardar(estado) {
+                // COR-QA-001: comprobar vigencia antes de iniciar el guardado.
+                if (!requireDestinoEditable()) return;
+
                 const btns = [$('finalizarDestino'), $('guardarBorradorDestino')];
                 btns.forEach(b => b.disabled = true);
                 try {
+
                     const registro = {...datos(), estado: 'borrador', actualizadoEn: new Date().toISOString()};
                     sessionStorage.setItem(key, JSON.stringify(registro));
+
                     // Garantiza que la última sección llegue al servidor antes de la entrega definitiva.
                     await window.Ficha4toBridge.flush();
+
                     if (estado === 'finalizado') {
+                        // COR-QA-001: comprobar vigencia después de sincronizar.
+                        if (!requireDestinoEditable()) return;
+
                         const response = await fetch(`/4to/casos/${encodeURIComponent(casoId)}/entregar`, {
+
                             method: 'POST', credentials: 'same-origin',
                             headers: {'Accept':'application/json','X-CSRF-TOKEN':window.__FICHA_4TO.csrf}
                         });
+
                         const result = await response.json().catch(()=>({}));
+
+                        // COR-QA-001: respetar el bloqueo informado por Laravel.
+                        if (response.status === 423) {
+                            window.FichaEditability?.lock('closed');
+
+                            aviso(
+                                'Ficha cerrada: no se permite realizar la entrega.',
+                                true
+                            );
+
+                            return;
+                        }
+
+
                         if (!response.ok) throw new Error(result.message || 'No se pudo entregar la ficha.');
+
+                        // COR-QA-001: bloquear la ficha tras una entrega exitosa.
+                        window.FichaEditability?.lock('submitted');
+
                         window.location.assign(`/estudiante/caso/${encodeURIComponent(casoId)}`);
                         return;
+
+
                     }
                     savedDraft = true;
                     aviso('Borrador guardado correctamente.');
                 } catch (error) { aviso(error.message || 'No se pudo guardar.',true); }
-                finally { btns.forEach(b => b.disabled = false); }
+
+                finally {
+                    // COR-QA-001: reactivar botones únicamente en fichas vigentes.
+                    const editable = destinoCanEdit();
+                    btns.forEach(b => b.disabled = !editable);
+                }
+
             }
 
             function bloquear() {

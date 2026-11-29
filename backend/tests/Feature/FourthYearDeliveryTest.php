@@ -254,4 +254,451 @@ class FourthYearDeliveryTest extends TestCase
             )
             ->assertStatus(409);
     }
+    public function test_vital_signs_save_and_snapshot_confirm_correct_identity(): void
+    {
+        $teacher = $this->teacher();
+        $assignment = $this->assignment($teacher);
+        $student = $this->student();
+
+        $payload = json_encode([
+            [
+                'id' => 1,
+                'fc' => 75,
+                'pas' => 120,
+                'pad' => 80,
+                'fr' => 16,
+                'temp' => 36.5,
+                'spo2' => 98,
+            ],
+        ]);
+
+        $section = [
+            'storage_key' => FourthYear::storageKey(
+                'signos-vitales',
+                'CAS-INTEGRACION-4'
+            ),
+            'storage_type' => 'session',
+            'payload' => $payload,
+        ];
+
+        $headers = [
+            'X-Ficha-Assignment-Id' => (string) $assignment->id,
+            'X-Ficha-Student-Id' => (string) $student->id,
+        ];
+
+        $this->actingAs($student)
+            ->putJson(
+                '/4to/casos/CAS-INTEGRACION-4/secciones/signos-vitales',
+                $section,
+                $headers
+            )
+            ->assertOk()
+            ->assertJsonPath('assignment_id', $assignment->id)
+            ->assertJsonPath('student_id', $student->id)
+            ->assertJsonStructure([
+                'message',
+                'assignment_id',
+                'student_id',
+                'updated_at',
+            ]);
+
+        $record = StudentCase::where(
+            'case_assignment_id',
+            $assignment->id
+        )->where(
+            'estudiante_id',
+            $student->id
+        )->firstOrFail();
+
+        $this->assertDatabaseHas('case_sections', [
+            'student_case_id' => $record->id,
+            'clave' => 'signos-vitales',
+            'payload' => $payload,
+        ]);
+
+        $this->actingAs($student)
+            ->getJson(
+                '/4to/casos/CAS-INTEGRACION-4/secciones',
+                $headers
+            )
+            ->assertOk()
+            ->assertJsonPath('assignment_id', $assignment->id)
+            ->assertJsonPath('student_id', $student->id)
+            ->assertJsonFragment([
+                'clave' => 'signos-vitales',
+                'storage_key' => $section['storage_key'],
+                'storage_type' => 'session',
+                'payload' => $payload,
+            ]);
+
+        $this->assertDatabaseCount('case_sections', 1);
+    }
+
+    public function test_vital_signs_reject_incorrect_student_identity(): void
+    {
+        $teacher = $this->teacher();
+        $assignment = $this->assignment($teacher);
+        $student = $this->student();
+        $otherStudent = $this->student();
+
+        $this->actingAs($student)
+            ->putJson(
+                '/4to/casos/CAS-INTEGRACION-4/secciones/signos-vitales',
+                [
+                    'storage_key' => FourthYear::storageKey(
+                        'signos-vitales',
+                        'CAS-INTEGRACION-4'
+                    ),
+                    'storage_type' => 'session',
+                    'payload' => json_encode([
+                        ['id' => 1, 'fc' => 75],
+                    ]),
+                ],
+                [
+                    'X-Ficha-Assignment-Id' => (string) $assignment->id,
+                    'X-Ficha-Student-Id' => (string) $otherStudent->id,
+                ]
+            )
+            ->assertStatus(409)
+            ->assertJsonPath(
+                'message',
+                'El contexto del estudiante ha cambiado. Recarga la página.'
+            );
+
+        $this->assertDatabaseCount('student_cases', 0);
+        $this->assertDatabaseCount('case_sections', 0);
+    }
+
+    public function test_vital_signs_reject_incorrect_assignment_identity(): void
+    {
+        $teacher = $this->teacher();
+        $assignment = $this->assignment($teacher);
+        $student = $this->student();
+
+        $this->actingAs($student)
+            ->putJson(
+                '/4to/casos/CAS-INTEGRACION-4/secciones/signos-vitales',
+                [
+                    'storage_key' => FourthYear::storageKey(
+                        'signos-vitales',
+                        'CAS-INTEGRACION-4'
+                    ),
+                    'storage_type' => 'session',
+                    'payload' => json_encode([
+                        ['id' => 1, 'fc' => 75],
+                    ]),
+                ],
+                [
+                    'X-Ficha-Assignment-Id' => (string) ($assignment->id + 1),
+                    'X-Ficha-Student-Id' => (string) $student->id,
+                ]
+            )
+            ->assertStatus(409)
+            ->assertJsonPath(
+                'message',
+                'La asignación de la ficha ha cambiado. Recarga la página.'
+            );
+
+        $this->assertDatabaseCount('student_cases', 0);
+        $this->assertDatabaseCount('case_sections', 0);
+    }
+    public function test_vital_signs_remain_compatible_without_identity_headers(): void
+    {
+        $teacher = $this->teacher();
+        $assignment = $this->assignment($teacher);
+        $student = $this->student();
+
+        $payload = json_encode([
+            ['id' => 1, 'fc' => 75],
+        ]);
+
+        $this->actingAs($student)
+            ->putJson(
+                '/4to/casos/CAS-INTEGRACION-4/secciones/signos-vitales',
+                [
+                    'storage_key' => FourthYear::storageKey(
+                        'signos-vitales',
+                        'CAS-INTEGRACION-4'
+                    ),
+                    'storage_type' => 'session',
+                    'payload' => $payload,
+                ]
+            )
+            ->assertOk()
+            ->assertJsonPath('assignment_id', $assignment->id)
+            ->assertJsonPath('student_id', $student->id);
+
+        $record = StudentCase::where(
+            'case_assignment_id',
+            $assignment->id
+        )->where(
+            'estudiante_id',
+            $student->id
+        )->firstOrFail();
+
+        $this->assertDatabaseHas('case_sections', [
+            'student_case_id' => $record->id,
+            'clave' => 'signos-vitales',
+            'payload' => $payload,
+        ]);
+
+        $this->actingAs($student)
+            ->getJson('/4to/casos/CAS-INTEGRACION-4/secciones')
+            ->assertOk()
+            ->assertJsonPath('assignment_id', $assignment->id)
+            ->assertJsonPath('student_id', $student->id)
+            ->assertJsonFragment([
+                'clave' => 'signos-vitales',
+                'payload' => $payload,
+            ]);
+    }
+    public function test_vital_signs_preserve_saved_data_after_identity_rejection(): void
+    {
+        $teacher = $this->teacher();
+        $assignment = $this->assignment($teacher);
+        $student = $this->student();
+        $otherStudent = $this->student();
+
+        $url = '/4to/casos/CAS-INTEGRACION-4/secciones/signos-vitales';
+
+        $originalPayload = json_encode([
+            ['id' => 1, 'fc' => 75],
+        ]);
+
+        $modifiedPayload = json_encode([
+            ['id' => 1, 'fc' => 95],
+        ]);
+
+        $section = [
+            'storage_key' => FourthYear::storageKey(
+                'signos-vitales',
+                'CAS-INTEGRACION-4'
+            ),
+            'storage_type' => 'session',
+            'payload' => $originalPayload,
+        ];
+
+        $headers = [
+            'X-Ficha-Assignment-Id' => (string) $assignment->id,
+            'X-Ficha-Student-Id' => (string) $student->id,
+        ];
+
+        // Guardar correctamente el registro original.
+        $this->actingAs($student)
+            ->putJson($url, $section, $headers)
+            ->assertOk();
+
+        $record = StudentCase::where(
+            'case_assignment_id',
+            $assignment->id
+        )->where(
+            'estudiante_id',
+            $student->id
+        )->firstOrFail();
+
+        $section['payload'] = $modifiedPayload;
+
+        // Intentar modificar con identidad de estudiante incorrecta.
+        $this->actingAs($student)
+            ->putJson($url, $section, [
+                'X-Ficha-Assignment-Id' => (string) $assignment->id,
+                'X-Ficha-Student-Id' => (string) $otherStudent->id,
+            ])
+            ->assertStatus(409);
+
+        // Intentar modificar con identidad de asignación incorrecta.
+        $this->actingAs($student)
+            ->putJson($url, $section, [
+                'X-Ficha-Assignment-Id' => (string) ($assignment->id + 1),
+                'X-Ficha-Student-Id' => (string) $student->id,
+            ])
+            ->assertStatus(409);
+
+        // Comprobar que el registro original permanece intacto.
+        $this->assertDatabaseHas('case_sections', [
+            'student_case_id' => $record->id,
+            'clave' => 'signos-vitales',
+            'payload' => $originalPayload,
+        ]);
+
+        $this->assertDatabaseMissing('case_sections', [
+            'student_case_id' => $record->id,
+            'clave' => 'signos-vitales',
+            'payload' => $modifiedPayload,
+        ]);
+
+        $this->assertDatabaseCount('student_cases', 1);
+        $this->assertDatabaseCount('case_sections', 1);
+    }
+    public function test_vital_signs_reject_save_after_individual_deadline(): void
+    {
+        $teacher = $this->teacher();
+        $assignment = $this->assignment($teacher);
+        $student = $this->student();
+
+        $assignment->update([
+            'duracion_minutos' => 30,
+        ]);
+
+        $url = '/4to/casos/CAS-INTEGRACION-4/secciones/signos-vitales';
+
+        $originalPayload = json_encode([
+            ['id' => 1, 'fc' => 75],
+        ]);
+
+        $modifiedPayload = json_encode([
+            ['id' => 1, 'fc' => 95],
+        ]);
+
+        $section = [
+            'storage_key' => FourthYear::storageKey(
+                'signos-vitales',
+                'CAS-INTEGRACION-4'
+            ),
+            'storage_type' => 'session',
+            'payload' => $originalPayload,
+        ];
+
+        $headers = [
+            'X-Ficha-Assignment-Id' => (string) $assignment->id,
+            'X-Ficha-Student-Id' => (string) $student->id,
+        ];
+
+        // Guardar mientras la ficha está vigente.
+        $this->actingAs($student)
+            ->putJson($url, $section, $headers)
+            ->assertOk();
+
+        $record = StudentCase::where(
+            'case_assignment_id',
+            $assignment->id
+        )->where(
+            'estudiante_id',
+            $student->id
+        )->firstOrFail();
+
+        // Simular el transcurso de 31 minutos.
+        $this->travel(31)->minutes();
+
+        try {
+            $this->assertTrue(
+                FourthYear::canStart($assignment->fresh())
+            );
+
+            $this->assertFalse(
+                FourthYear::editable($record->fresh())
+            );
+
+            $section['payload'] = $modifiedPayload;
+
+            $this->actingAs($student)
+                ->putJson($url, $section, $headers)
+                ->assertStatus(423);
+
+            $this->assertDatabaseHas('case_sections', [
+                'student_case_id' => $record->id,
+                'clave' => 'signos-vitales',
+                'payload' => $originalPayload,
+            ]);
+
+            $this->assertDatabaseMissing('case_sections', [
+                'student_case_id' => $record->id,
+                'clave' => 'signos-vitales',
+                'payload' => $modifiedPayload,
+            ]);
+
+            $this->assertDatabaseCount('case_sections', 1);
+        } finally {
+            $this->travelBack();
+        }
+    }
+    public function test_vital_signs_reject_save_after_assignment_deadline(): void
+    {
+        $teacher = $this->teacher();
+        $assignment = $this->assignment($teacher);
+        $student = $this->student();
+
+        $assignment->update([
+            'duracion_minutos' => 90,
+            'termino' => now()->addMinutes(10),
+        ]);
+
+        $url = '/4to/casos/CAS-INTEGRACION-4/secciones/signos-vitales';
+
+        $originalPayload = json_encode([
+            ['id' => 1, 'fc' => 75],
+        ]);
+
+        $modifiedPayload = json_encode([
+            ['id' => 1, 'fc' => 95],
+        ]);
+
+        $section = [
+            'storage_key' => FourthYear::storageKey(
+                'signos-vitales',
+                'CAS-INTEGRACION-4'
+            ),
+            'storage_type' => 'session',
+            'payload' => $originalPayload,
+        ];
+
+        $headers = [
+            'X-Ficha-Assignment-Id' => (string) $assignment->id,
+            'X-Ficha-Student-Id' => (string) $student->id,
+        ];
+
+        // Guardar antes del vencimiento de la asignación.
+        $this->actingAs($student)
+            ->putJson($url, $section, $headers)
+            ->assertOk();
+
+        $record = StudentCase::where(
+            'case_assignment_id',
+            $assignment->id
+        )->where(
+            'estudiante_id',
+            $student->id
+        )->firstOrFail();
+
+        // Simular el vencimiento de la asignación.
+        $this->travel(11)->minutes();
+
+        try {
+            $this->assertFalse(
+                FourthYear::canStart($assignment->fresh())
+            );
+
+            $this->assertTrue(
+                now()->lessThan(
+                    $record->started_at->copy()->addMinutes(90)
+                )
+            );
+
+            $this->assertFalse(
+                FourthYear::editable($record->fresh())
+            );
+
+            $section['payload'] = $modifiedPayload;
+
+            $this->actingAs($student)
+                ->putJson($url, $section, $headers)
+                ->assertStatus(423);
+
+            $this->assertDatabaseHas('case_sections', [
+                'student_case_id' => $record->id,
+                'clave' => 'signos-vitales',
+                'payload' => $originalPayload,
+            ]);
+
+            $this->assertDatabaseMissing('case_sections', [
+                'student_case_id' => $record->id,
+                'clave' => 'signos-vitales',
+                'payload' => $modifiedPayload,
+            ]);
+
+            $this->assertDatabaseCount('case_sections', 1);
+        } finally {
+            $this->travelBack();
+        }
+    }
 }

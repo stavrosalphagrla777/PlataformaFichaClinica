@@ -570,6 +570,21 @@
             document.getElementById('caseTitle').textContent = window.__FICHA_4TO?.titulo || titles[caseId] || 'Caso clínico';
 
             const key = 'ficha-tp-admision-demo-' + caseId;
+            // COR-QA-001: comprobar la vigencia de la ficha de admisión.
+            function admissionCanEdit() {
+                if (!window.__FICHA_4TO) return true;
+
+                return window.Ficha4toBridge?.isEditable?.() === true;
+            }
+
+            function requireAdmissionEditable() {
+                if (admissionCanEdit()) return true;
+
+                message.textContent =
+                    'Ficha cerrada: no se permiten modificaciones ni guardados.';
+
+                return false;
+            }
 
             // NAVEGACIÓN ENTRE VISTAS
             const triageUrl =
@@ -608,6 +623,10 @@
                     input.type = 'text';
                     input.dataset.field = field;
                     input.value = data[field] || '';
+
+                    // COR-QA-001: crear campos de medicamentos según la vigencia.
+                    input.disabled = !admissionCanEdit();
+
                     input.placeholder = ({
                         medicamento:'Ej.: Paracetamol',
                         dosis:'Ej.: 500 mg',
@@ -628,7 +647,13 @@
                 remove.className = 'remove-med';
                 remove.textContent = 'Eliminar';
 
+                // COR-QA-001: deshabilitar la eliminación en fichas cerradas.
+                remove.disabled = !admissionCanEdit();
+
                 remove.addEventListener('click', function () {
+                    // COR-QA-001: impedir eliminar medicamentos en fichas cerradas.
+                    if (!requireAdmissionEditable()) return;
+
                     tr.remove();
                     renumber();
                 });
@@ -713,6 +738,9 @@
             document.getElementById('addMedication').addEventListener(
                 'click',
                 function () {
+                    // COR-QA-001: impedir agregar medicamentos en fichas cerradas.
+                    if (!requireAdmissionEditable()) return;
+
                     addMedication();
                 }
             );
@@ -722,6 +750,9 @@
             const edadInput = document.getElementById('edad');
 
             nacimientoInput.addEventListener('change', function () {
+                // COR-QA-001: impedir modificar la edad en fichas cerradas.
+                if (!requireAdmissionEditable()) return;
+
                 // Si no se conoce la fecha de nacimiento,
                 // se conserva la edad ingresada manualmente.
                 if (!this.value) {
@@ -760,6 +791,9 @@
 
             // Abrir modal
             clearButton.addEventListener('click', function () {
+                // COR-QA-001: impedir abrir la limpieza en fichas cerradas.
+                if (!requireAdmissionEditable()) return;
+
                 previousFocus = document.activeElement;
 
                 clearModal.hidden = false;
@@ -778,6 +812,13 @@
                 }
             }
 
+            // COR-QA-001: cerrar el modal cuando la ficha quede bloqueada.
+            document.addEventListener('ficha:locked', function () {
+                if (!clearModal.hidden) {
+                    closeClearModal();
+                }
+            });
+
             // Cancelar limpieza
             cancelClear.addEventListener('click', function () {
                 closeClearModal();
@@ -785,6 +826,12 @@
 
             // Confirmar limpieza
             confirmClear.addEventListener('click', function () {
+                // COR-QA-001: comprobar vigencia antes de limpiar.
+                if (!requireAdmissionEditable()) {
+                    closeClearModal();
+                    return;
+                }
+
                 form.reset();
                 tbody.innerHTML = '';
 
@@ -837,6 +884,8 @@
             // GUARDAR FORMULARIO
             form.addEventListener('submit', function (event) {
                 event.preventDefault();
+                // COR-QA-001: impedir guardar una ficha cerrada.
+                if (!requireAdmissionEditable()) return;
 
                 if (!form.reportValidity()) {
                     return;
@@ -858,15 +907,29 @@
             // antes de pulsar «Guardar». No interrumpe la edición ni exige completar campos.
             let autoSaveTimer = null;
             let admissionDirty = false;
+
+            // COR-QA-001: cancelar autoguardados pendientes al cerrar la ficha.
+            document.addEventListener('ficha:locked', function () {
+                clearTimeout(autoSaveTimer);
+                autoSaveTimer = null;
+
+                if (admissionDirty) {
+                    message.textContent =
+                        'Ficha cerrada: existen cambios pendientes que no se pudieron guardar.';
+                }
+            });
             function persistAdmissionDraft() {
-                if (!admissionDirty || !window.__FICHA_4TO?.editable) return;
+                // COR-QA-001: impedir persistir borradores en fichas cerradas.
+                if (!admissionDirty || !window.__FICHA_4TO || !admissionCanEdit()) return;
                 clearTimeout(autoSaveTimer);
                 admissionDirty = false;
                 try { localStorage.setItem(key, JSON.stringify(capture())); }
                 catch (error) { admissionDirty = true; message.textContent = 'No se pudo guardar el borrador: ' + error.message; }
             }
             function scheduleAdmissionDraft() {
-                if (!window.__FICHA_4TO?.editable) return;
+                // COR-QA-001: impedir programar autoguardados en fichas cerradas.
+                if (!window.__FICHA_4TO || !admissionCanEdit()) return;
+
                 admissionDirty = true;
                 clearTimeout(autoSaveTimer);
                 autoSaveTimer = setTimeout(persistAdmissionDraft, 900);
@@ -876,6 +939,9 @@
             tbody.addEventListener('click', e => { if (e.target.closest('.remove-med')) setTimeout(scheduleAdmissionDraft, 0); });
             document.getElementById('addMedication').addEventListener('click', scheduleAdmissionDraft);
             document.getElementById('allergyOther')?.addEventListener('change', function () {
+                // COR-QA-001: proteger los campos de alergias en fichas cerradas.
+                if (!requireAdmissionEditable()) return;
+
                 if (this.checked) {
                     const input = document.getElementById('allergyDetails');
                     input.placeholder = 'Especifica aquí el otro tipo de alergia';
@@ -883,26 +949,74 @@
                 }
             });
             form.querySelectorAll('[name="reaccion_refiere"]').forEach(radio => radio.addEventListener('change', () => {
+                // COR-QA-001: impedir modificar o reactivar campos en fichas cerradas.
+                if (!requireAdmissionEditable()) return;
+
                 const detail = document.getElementById('allergyReactionDetails');
                 if (radio.checked && radio.value === 'no') {
                     detail.placeholder = 'No refiere reacción alérgica';
                     detail.value = '';
                     detail.disabled = true;
                 } else if (radio.checked) {
-                    detail.disabled = false;
+                    detail.disabled = !admissionCanEdit();
                     detail.placeholder = 'Ej.: urticaria, disnea, náuseas o fecha de la reacción';
                 }
             }));
             document.addEventListener('click', async function (event) {
                 const link = event.target.closest('a[href]');
-                if (!link || !link.closest('.tabs, .sidebar') || !admissionDirty || !window.__FICHA_4TO?.editable) return;
+                // COR-QA-001: conservar la navegación sin guardar fichas cerradas.
+                if (!link || !link.closest('.tabs, .sidebar') || !admissionDirty || !window.__FICHA_4TO) return;
                 if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || link.target === '_blank') return;
                 const href = link.href;
                 if (!href || new URL(href).origin !== location.origin) return;
+
+                if (!admissionCanEdit()) {
+                    if (!window.confirm(
+                        'La ficha está cerrada y existen cambios pendientes. ¿Deseas continuar sin guardarlos?'
+                    )) {
+                        event.preventDefault();
+                    }
+
+                    return;
+                }
+
                 event.preventDefault();
                 persistAdmissionDraft();
-                try { await window.Ficha4toBridge.flush(); location.assign(href); }
-                catch (error) { message.textContent = 'No fue posible guardar el borrador. Reintenta antes de salir: ' + error.message; }
+
+                // COR-QA-001: impedir salir si el borrador sigue pendiente.
+                if (admissionDirty) {
+                    if (!admissionCanEdit()) {
+                        if (window.confirm(
+                            'La ficha está cerrada y existen cambios pendientes. ¿Deseas continuar sin guardarlos?'
+                        )) {
+                            location.assign(href);
+                        }
+                    }
+
+                    return;
+                }
+
+                try {
+                    await window.Ficha4toBridge.flush();
+                    location.assign(href);
+                } catch (error) {
+                    // COR-QA-001: permitir continuar la consulta si la ficha vence.
+                    if (!admissionCanEdit()) {
+                        message.textContent =
+                            'Ficha cerrada: no fue posible confirmar el guardado del borrador.';
+
+                        if (window.confirm(
+                            'La ficha está cerrada y podrían existir cambios sin guardar. ¿Deseas continuar?'
+                        )) {
+                            location.assign(href);
+                        }
+
+                        return;
+                    }
+
+                    message.textContent =
+                        'No fue posible guardar el borrador. Reintenta antes de salir: ' + error.message;
+                }
             }, true);
 
             // CARGAR DATOS PREVIOS

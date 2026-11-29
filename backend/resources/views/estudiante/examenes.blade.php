@@ -1870,6 +1870,26 @@
                 const [y, m, d] = fecha.split('-');
                 return `${d}/${m}/${y} · ${hora||'--:--'}`;
             };
+
+            // COR-QA-001: comprobar la vigencia de la ficha de exámenes.
+            function examenesCanEdit() {
+                if (!window.__FICHA_4TO) return true;
+
+                return window.Ficha4toBridge?.isEditable?.() === true;
+            }
+
+            function requireExamenesEditable() {
+                if (examenesCanEdit()) return true;
+
+                aviso(
+                    'Ficha cerrada: no se admiten modificaciones ni nuevos archivos.',
+                    'error'
+                );
+
+                return false;
+            }
+
+
             const persistir = () => sessionStorage.setItem(key, JSON.stringify(solicitudes));
             const texto = (tag, value) => {
                 const el = document.createElement(tag);
@@ -1910,7 +1930,11 @@
             let accionConfirmar = null,
                 focoPrevio = null;
 
+
             function abrirConfirmacion(titulo, mensaje, accion) {
+                // COR-QA-001: impedir confirmaciones en fichas cerradas.
+                if (!requireExamenesEditable()) return;
+
                 focoPrevio = document.activeElement;
                 accionConfirmar = accion;
                 $('modalTitle').textContent = titulo;
@@ -1919,17 +1943,34 @@
                 $('modalCancel').focus();
             }
 
+
             function cerrarConfirmacion() {
                 $('confirmModal').hidden = true;
                 accionConfirmar = null;
                 focoPrevio?.focus();
             }
+
+            // COR-QA-001: cancelar confirmaciones pendientes al cerrar la ficha.
+            document.addEventListener('ficha:locked', () => {
+                if (!$('confirmModal').hidden) {
+                    cerrarConfirmacion();
+                }
+            });
+
             $('modalCancel').addEventListener('click', cerrarConfirmacion);
+
             $('modalConfirm').addEventListener('click', () => {
+                // COR-QA-001: comprobar vigencia antes de confirmar.
+                if (!requireExamenesEditable()) {
+                    cerrarConfirmacion();
+                    return;
+                }
+
                 const fn = accionConfirmar;
                 cerrarConfirmacion();
                 if (fn) fn();
             });
+
             $('confirmModal').addEventListener('click', e => {
                 if (e.target === $('confirmModal')) cerrarConfirmacion();
             });
@@ -2138,9 +2179,15 @@
                 $('archivoModal').hidden = false;
                 $('cerrarArchivo').focus();
             }
+
             $('solicitudForm').addEventListener('submit', e => {
                 e.preventDefault();
+
+                // COR-QA-001: impedir nuevas solicitudes en fichas cerradas.
+                if (!requireExamenesEditable()) return;
+
                 limpiarAviso();
+
                 const elegidos = [...$('tiposExamen').querySelectorAll('input:checked')].map(i => i.value);
                 if (!elegidos.length) {
                     aviso('Selecciona al menos un examen.', 'error');
@@ -2183,28 +2230,105 @@
 
             let archivoArrastrado = null;
             function obtenerArchivo() { return archivoArrastrado || inputArchivo.files[0] || null; }
+
             function actualizarNombreArchivo() {
-                nombreArchivo.textContent = obtenerArchivo()?.name || 'Sin archivo seleccionado';
+                if (!examenesCanEdit()) {
+                    nombreArchivo.textContent =
+                        'Carga deshabilitada: ficha de solo lectura';
+                    return;
+                }
+
+                nombreArchivo.textContent =
+                    obtenerArchivo()?.name || 'Sin archivo seleccionado';
             }
-            zonaArchivo.addEventListener('click', () => inputArchivo.click());
+
+
+            // COR-QA-001: bloquear visualmente la zona de carga.
+            function bloquearZonaArchivo() {
+                inputArchivo.disabled = true;
+                zonaArchivo.setAttribute('aria-disabled', 'true');
+                zonaArchivo.setAttribute('tabindex', '-1');
+                zonaArchivo.classList.remove('is-dragover');
+                zonaArchivo.style.opacity = '0.6';
+                zonaArchivo.style.cursor = 'not-allowed';
+
+                archivoArrastrado = null;
+                inputArchivo.value = '';
+
+                nombreArchivo.textContent =
+                    'Carga deshabilitada: ficha de solo lectura';
+            }
+
+            document.addEventListener(
+                'ficha:locked',
+                bloquearZonaArchivo
+            );
+
+            if (!examenesCanEdit()) {
+                bloquearZonaArchivo();
+            }
+
+
+
+            zonaArchivo.addEventListener('click', () => {
+                if (!requireExamenesEditable()) return;
+
+                inputArchivo.click();
+            });
+
             zonaArchivo.addEventListener('keydown', e => {
                 if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
+
+                    if (!requireExamenesEditable()) return;
+
                     inputArchivo.click();
                 }
             });
-            inputArchivo.addEventListener('change', () => { archivoArrastrado = null; actualizarNombreArchivo(); });
+
+
+            inputArchivo.addEventListener('change', () => {
+                if (!requireExamenesEditable()) {
+                    archivoArrastrado = null;
+                    inputArchivo.value = '';
+                    actualizarNombreArchivo();
+                    return;
+                }
+
+                archivoArrastrado = null;
+                actualizarNombreArchivo();
+            });
+
+
             zonaArchivo.addEventListener('dragover', e => {
                 e.preventDefault();
+
+                if (!examenesCanEdit()) {
+                    zonaArchivo.classList.remove('is-dragover');
+
+                    if (e.dataTransfer) {
+                        e.dataTransfer.dropEffect = 'none';
+                    }
+
+                    return;
+                }
+
                 zonaArchivo.classList.add('is-dragover');
             });
+
             zonaArchivo.addEventListener('dragleave', e => {
                 if (!zonaArchivo.contains(e.relatedTarget)) zonaArchivo.classList.remove('is-dragover');
             });
+
             zonaArchivo.addEventListener('drop', e => {
                 e.preventDefault();
                 zonaArchivo.classList.remove('is-dragover');
+
+                // COR-QA-001: impedir adjuntar archivos en fichas cerradas.
+                if (!requireExamenesEditable()) return;
+
                 if (!e.dataTransfer?.files?.length) return;
+
                 const archivo = e.dataTransfer.files[0];
                 if (!['image/jpeg', 'image/png', 'application/pdf'].includes(archivo.type) || archivo.size >
                     10 * 1024 * 1024) {
@@ -2223,13 +2347,20 @@
                 } catch (error) { console.info('Se usará directamente el archivo arrastrado.', error); }
                 actualizarNombreArchivo();
             });
+
             let cargaMaterialEnCurso = false;
             $('materialForm').addEventListener('submit', async e => {
-    if (cargaMaterialEnCurso) { e.preventDefault(); return; }
+    e.preventDefault();
+
+    // COR-QA-001: comprobar vigencia antes de iniciar la carga.
+    if (!requireExamenesEditable()) return;
+
+    if (cargaMaterialEnCurso) return;
+
     cargaMaterialEnCurso = true;
     try {
-    e.preventDefault();
     limpiarAviso();
+
     if (!$('materialForm').reportValidity()) return;
 
     const sol = solicitudes.find(s => s.id === $('solicitudAsociada').value);
@@ -2263,20 +2394,39 @@
                 body: formData,
             });
 
+
+            // COR-QA-001: respetar el bloqueo informado por Laravel.
+            if (response.status === 423) {
+                window.FichaEditability?.lock('closed');
+
+                aviso(
+                    'Ficha cerrada: no se permite adjuntar archivos.',
+                    'error'
+                );
+
+                return;
+            }
+
             if (!response.ok) {
                 const errorData = await response.json();
                 throw new Error(errorData.message || 'Error al subir el archivo');
             }
 
             archivoSubido = await response.json();
+
         } catch (error) {
             aviso('No se pudo adjuntar el archivo. Verifica el formato y vuelve a intentarlo.', 'error');
             return;
         }
     }
 
+
+    // COR-QA-001: comprobar vigencia después de la transferencia.
+    if (!requireExamenesEditable()) return;
+
     // 🚀 GUARDAR METADATOS EN EL PAYLOAD DE LA SECCIÓN
     const id = crypto.randomUUID();
+
     const mat = {
         id,
         tipo: $('tipoMaterial').value,
@@ -2322,13 +2472,18 @@
                     cargarFecha();
                     limpiarAviso();
                 }));
+
             $('cancelarMaterial').addEventListener('click', () => {
+                // COR-QA-001: impedir restablecer formularios cerrados.
+                if (!requireExamenesEditable()) return;
+
                 $('materialForm').reset();
                 archivoArrastrado = null;
                 actualizarNombreArchivo();
                 cargarFecha();
                 limpiarAviso();
             });
+
             cargarFecha();
             render();
         });

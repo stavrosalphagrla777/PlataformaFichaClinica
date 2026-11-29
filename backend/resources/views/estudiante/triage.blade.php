@@ -102,6 +102,7 @@
                     <a id="tabAdmision" href="{{ route('preview.estudiante.admision') }}">Admisión</a>
 
                     <a
+                        id="tabTriage"
                         class="selected"
                         href="{{ route('preview.estudiante.triage') }}"
                         aria-current="page"
@@ -109,8 +110,8 @@
                         Triage
                     </a>
 
-                    <a id="tabAdmision" href="{{ route('preview.estudiante.signos-vitales') }}">Signos vitales</a>
-                    <a id="tabAdmision" href="{{ route('preview.estudiante.abcde') }}">ABCDE</a>
+                    <a id="tabSignos" href="{{ route('preview.estudiante.signos-vitales') }}">Signos vitales</a>
+                    <a id="tabABCDE" href="{{ route('preview.estudiante.abcde') }}">ABCDE</a>
                     <a id="tabAnamnesis" href="{{ route('preview.estudiante.anamnesis') }}">Anamnesis</a>
                     <a id="tabExaFisico" href="#">Examen físico</a>
                     <a id="tabProcedimientos" href="#">Procedimientos</a>
@@ -718,6 +719,17 @@
             const form = document.getElementById('triageForm');
             const message = document.getElementById('saveMessage');
 
+            // COR-QA-001: comprobar si la ficha permite modificaciones.
+            function triageCanEdit() {
+                if (!window.__FICHA_4TO) return true;
+                return window.Ficha4toBridge?.isEditable?.() === true;
+            }
+            function requireTriageEditable() {
+                if (triageCanEdit()) return true;
+                message.textContent = 'La ficha clínica está cerrada o su tiempo ha expirado.';
+                return false;
+            }
+
             // =====================================================
             // CLASIFICACIÓN ESI
             // =====================================================
@@ -772,7 +784,8 @@
             const evaValue = document.getElementById('evaValue');
 
             function updateEva() {
-                eva.disabled = !evaEnabled.checked;
+                // COR-QA-001: respetar el bloqueo de la ficha.
+                eva.disabled = !triageCanEdit() || !evaEnabled.checked;
 
                 evaValue.textContent = evaEnabled.checked
                     ? eva.value + ' / 10'
@@ -1447,6 +1460,9 @@
             document.getElementById('clearButton').addEventListener(
                 'click',
                 function () {
+                    // COR-QA-001: impedir abrir la limpieza de una ficha cerrada.
+                    if (!requireTriageEditable()) return;
+
                     previousFocus = document.activeElement;
 
                     modal.hidden = false;
@@ -1465,9 +1481,21 @@
                 }
             }
 
+            // COR-QA-001: cerrar el modal al bloquearse la ficha.
+            document.addEventListener('ficha:locked', () => {
+                if (!modal.hidden) closeModal();
+                updateEva();
+            });
+
             cancelClear.addEventListener('click', closeModal);
 
             confirmClear.addEventListener('click', function () {
+                // COR-QA-001: impedir confirmar la limpieza de una ficha cerrada.
+                if (!requireTriageEditable()) {
+                    closeModal();
+                    return;
+                }
+
                 form.reset();
                 evaEnabled.checked = false;
 
@@ -1523,6 +1551,9 @@
 
             form.addEventListener('submit', function (event) {
                 event.preventDefault();
+
+                // COR-QA-001: impedir guardar una ficha cerrada.
+                if (!requireTriageEditable()) return;
 
                 updateValidations();
 

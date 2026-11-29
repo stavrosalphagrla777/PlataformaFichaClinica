@@ -505,6 +505,19 @@
             'use strict';
             const $ = id => document.getElementById(id);
             const form = $('anamnesisForm');
+
+            // COR-QA-001: comprobar si la ficha permite modificaciones.
+            function anamnesisCanEdit() {
+                if (!window.__FICHA_4TO) return true;
+                return window.Ficha4toBridge?.isEditable?.() === true;
+            }
+
+            function requireAnamnesisEditable() {
+                if (anamnesisCanEdit()) return true;
+                mensaje('La ficha clínica está cerrada o su tiempo ha expirado.', 'error');
+                return false;
+            }
+
             const casos = {
                 'CAS-001': 'Alteración neurológica aguda',
                 'CAS-002': 'Crisis convulsivas en Urgencias',
@@ -556,20 +569,23 @@
             ];
 
             function actualizarCampos() {
+                const editable = anamnesisCanEdit();
                 const refiereEnfermedad = form.querySelector('input[name="refiereEnfermedadActual"]:checked')?.value !== 'no';
                 const descripcionEnfermedad = $('enfermedadActual');
-                descripcionEnfermedad.disabled = !refiereEnfermedad;
+
+                descripcionEnfermedad.disabled = !editable || !refiereEnfermedad;
                 descripcionEnfermedad.required = refiereEnfermedad;
                 $('enfermedadActualRequired').hidden = !refiereEnfermedad;
-                if (!refiereEnfermedad) descripcionEnfermedad.value = '';
+                if (editable && !refiereEnfermedad) descripcionEnfermedad.value = '';
+
                 grupos.forEach(([nombre, id]) => {
                     const activo = form.querySelector('input[name="' + nombre + '"]:checked')?.value ===
                         'si';
                     const campo = $(id);
                     campo.required = activo;
-                    campo.disabled = !activo;
+                    campo.disabled = !editable || !activo;
                     campo.placeholder = activo ? campo.placeholder : 'Selecciona Sí para especificar';
-                    if (!activo) campo.value = '';
+                    if (editable && !activo) campo.value = '';
                 });
             }
 
@@ -612,11 +628,18 @@
                 }
             }
             form.addEventListener('change', event => {
+                // COR-QA-001: impedir cambios en una ficha cerrada.
+                if (!anamnesisCanEdit()) return;
+
                 if (event.target.type === 'radio') actualizarCampos();
                 ocultarMensaje();
             });
             form.addEventListener('submit', async event => {
                 event.preventDefault();
+
+                // COR-QA-001: impedir guardar una ficha cerrada.
+                if (!requireAnamnesisEditable()) return;
+
                 ocultarMensaje();
                 if (!form.checkValidity()) {
                     const invalido = form.querySelector(':invalid');
@@ -656,7 +679,15 @@
                 if (previousFocus && typeof previousFocus.focus === 'function') previousFocus.focus();
             }
 
+            // COR-QA-001: cerrar el modal al bloquearse la ficha.
+            document.addEventListener('ficha:locked', () => {
+                if (!clearModal.hidden) cerrarModalLimpiar();
+            });
+
             $('clearButton').addEventListener('click', () => {
+                // COR-QA-001: impedir abrir la limpieza de una ficha cerrada.
+                if (!requireAnamnesisEditable()) return;
+
                 previousFocus = document.activeElement;
                 clearModal.hidden = false;
                 document.body.style.overflow = 'hidden';
@@ -665,6 +696,12 @@
 
             cancelClear.addEventListener('click', cerrarModalLimpiar);
             confirmClear.addEventListener('click', () => {
+                // COR-QA-001: impedir confirmar la limpieza de una ficha cerrada.
+                if (!requireAnamnesisEditable()) {
+                    cerrarModalLimpiar();
+                    return;
+                }
+
                 form.reset();
                 actualizarCampos();
                 ocultarMensaje();
@@ -688,8 +725,30 @@
                     }
                 }
             });
-            $('cancelButton').addEventListener('click', () => {
-                window.Ficha4toBridge?.flush().then(() => { window.location.href = rutas.abcde; }).catch(() => alert('No se guardó el registro en el servidor.'));
+            $('cancelButton').addEventListener('click', async () => {
+                // COR-QA-001: conservar la navegación en fichas cerradas.
+                if (!window.__FICHA_4TO) {
+                    window.location.href = rutas.abcde;
+                    return;
+                }
+
+                try {
+                    if (!window.Ficha4toBridge?.flush) {
+                        throw new Error('La conexión con el servidor no está disponible.');
+                    }
+
+                    await window.Ficha4toBridge.flush();
+                    window.location.href = rutas.abcde;
+                } catch (error) {
+                    if (!anamnesisCanEdit()) {
+                        if (window.confirm('La ficha está cerrada y no se pudo confirmar el guardado. ¿Deseas continuar sin guardar los cambios pendientes?')) {
+                            window.location.href = rutas.abcde;
+                        }
+                        return;
+                    }
+
+                    alert('No se guardó el registro en el servidor.');
+                }
             });
             actualizarCampos();
             cargarDatos();

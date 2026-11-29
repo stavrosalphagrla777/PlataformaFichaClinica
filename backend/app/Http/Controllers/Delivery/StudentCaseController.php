@@ -117,6 +117,24 @@ class StudentCaseController extends Controller
     ): StudentCase {
         $assignment = FourthYear::assignment($request->user(), $code);
 
+        // OBS-SV-01: comprobar el contexto esperado de la ficha.
+        $expectedAssignmentId = $request->header('X-Ficha-Assignment-Id');
+        $expectedStudentId = $request->header('X-Ficha-Student-Id');
+
+        abort_if(
+            $expectedAssignmentId !== null &&
+            $expectedAssignmentId !== (string) $assignment->id,
+            409,
+            'La asignación de la ficha ha cambiado. Recarga la página.'
+        );
+
+        abort_if(
+            $expectedStudentId !== null &&
+            $expectedStudentId !== (string) $request->user()->id,
+            409,
+            'El contexto del estudiante ha cambiado. Recarga la página.'
+        );
+
         $record = StudentCase::where('case_assignment_id', $assignment->id)
             ->where('estudiante_id', $request->user()->id)
             ->first();
@@ -151,6 +169,8 @@ class StudentCaseController extends Controller
         $record = $this->getStudentRecord($request, $code);
 
         return response()->json([
+            'assignment_id' => $record->case_assignment_id,
+            'student_id' => $record->estudiante_id,
             'data' => $record->sections()->get([
                 'clave',
                 'storage_key',
@@ -239,6 +259,8 @@ class StudentCaseController extends Controller
 
         return response()->json([
             'message' => 'Registro guardado correctamente.',
+            'assignment_id' => $record->case_assignment_id,
+            'student_id' => $record->estudiante_id,
             'updated_at' => $saved->updated_at->toIso8601String()
         ]);
     }
