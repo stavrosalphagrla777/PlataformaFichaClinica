@@ -54,6 +54,21 @@ return [
 
     'url' => env('APP_URL', 'http://localhost'),
 
+    /*
+    |--------------------------------------------------------------------------
+    | Legacy Attachment Origins
+    |--------------------------------------------------------------------------
+    |
+    | Explicitly authorized historical origins for clinical attachment URLs.
+    | Empty by default. Accepted references are normalized to relative URLs.
+    |
+    */
+
+    'legacy_attachment_origins' => array_values(array_filter(
+        array_map('trim', explode(',', (string) env('LEGACY_ATTACHMENT_ORIGINS', ''))),
+        static fn (string $origin): bool => $origin !== ''
+    )),
+
 
 
     /*

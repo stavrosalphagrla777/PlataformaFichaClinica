@@ -3,15 +3,16 @@
 namespace App\Http\Controllers\Delivery;
 
 use App\Http\Controllers\Controller;
+use App\Models\CaseSection;
 use App\Models\StudentCase;
 use App\Support\ActivityAudit;
 use App\Support\CaseNotifications;
-use App\Models\CaseSection;
 use App\Support\FourthYear;
 use App\Support\ThirdYear;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
+use League\Flysystem\FilesystemException;
 
 /**
  * Flujo de estudiantes de 4.º medio: acceso a casos, snapshots, persistencia JSON
@@ -139,15 +140,15 @@ class StudentCaseController extends Controller
             ->where('estudiante_id', $request->user()->id)
             ->first();
 
-        if (!$record && $start && FourthYear::canStart($assignment)) {
+        if (! $record && $start && FourthYear::canStart($assignment)) {
             $record = StudentCase::firstOrCreate(
                 [
                     'case_assignment_id' => $assignment->id,
-                    'estudiante_id' => $request->user()->id
+                    'estudiante_id' => $request->user()->id,
                 ],
                 [
                     'started_at' => now(),
-                    'estado' => 'En desarrollo'
+                    'estado' => 'En desarrollo',
                 ]
             );
         }
@@ -176,8 +177,8 @@ class StudentCaseController extends Controller
                 'storage_key',
                 'storage_type',
                 'payload',
-                'updated_at'
-            ])
+                'updated_at',
+            ]),
         ]);
     }
 
@@ -217,10 +218,115 @@ class StudentCaseController extends Controller
             abort(422, 'El registro debe estar codificado como JSON válido.');
         }
 
+        // COR-QA-002 INC-008, INC-009 e INC-010:
+        // Validar propiedad, existencia, URL y unicidad de los adjuntos.
+        if ($section === 'examenes') {
+            abort_unless(
+                is_array($decoded) && array_is_list($decoded),
+                422,
+                'El registro de exámenes no tiene un formato válido.'
+            );
+
+            $usedAttachmentPaths = [];
+
+            foreach ($decoded as $solicitudIndex => $solicitud) {
+                abort_unless(
+                    is_array($solicitud),
+                    422,
+                    'La solicitud de examen no es válida.'
+                );
+
+                $materiales = $solicitud['materiales'] ?? [];
+
+                abort_unless(
+                    is_array($materiales),
+                    422,
+                    'Los materiales de examen no son válidos.'
+                );
+
+                foreach ($materiales as $materialIndex => $material) {
+                    abort_unless(
+                        is_array($material),
+                        422,
+                        'El material de examen no es válido.'
+                    );
+
+                    $path = $material['archivoPath'] ?? null;
+                    $url = $material['archivoUrl'] ?? null;
+
+                    // Se permiten resultados sin archivo adjunto.
+                    if ($path === null && $url === null) {
+                        continue;
+                    }
+
+                    $prefix = "clinical-exams/{$record->id}/";
+
+                    // INC-008: validar propiedad del archivo.
+                    abort_unless(
+                        is_string($path) &&
+                        str_starts_with($path, $prefix),
+                        422,
+                        'El archivo no pertenece a esta ficha clínica.'
+                    );
+
+                    $filename = substr($path, strlen($prefix));
+
+                    abort_unless(
+                        preg_match(
+                            '/^[A-Za-z0-9]{40}\.(?:jpg|jpeg|png|pdf)$/i',
+                            $filename
+                        ) === 1,
+                        422,
+                        'El nombre del archivo adjunto no es válido.'
+                    );
+
+                    // INC-009: comprobar existencia física.
+                    abort_unless(
+                        \Storage::disk('local')->exists($path),
+                        422,
+                        'El archivo adjunto no existe.'
+                    );
+
+                    // INC-010: impedir duplicación entre solicitudes.
+                    abort_if(
+                        isset($usedAttachmentPaths[$path]),
+                        422,
+                        'El archivo adjunto ya está asociado a una solicitud de examen.'
+                    );
+
+                    $usedAttachmentPaths[$path] = true;
+
+                    // COR-QA-002 INC-013 a INC-016: ruta canónica independiente del dominio.
+                    $parameters = ['code' => $code, 'filename' => $filename];
+                    $relativeUrl = route('delivery.student.file', $parameters, false);
+                    $absoluteUrl = route('delivery.student.file', $parameters);
+                    $allowedUrls = [$relativeUrl, $absoluteUrl];
+
+                    foreach ((array) config('app.legacy_attachment_origins', []) as $origin) {
+                        if (is_string($origin) && preg_match('~^https?://[a-zA-Z0-9.-]+(?::[0-9]+)?/?$~D', $origin)) {
+                            $allowedUrls[] = rtrim($origin, '/').$relativeUrl;
+                        }
+                    }
+
+                    abort_unless(
+                        is_string($url) && in_array($url, $allowedUrls, true),
+                        422,
+                        'La URL del archivo adjunto no es válida.'
+                    );
+
+                    $decoded[$solicitudIndex]['materiales'][$materialIndex]['archivoUrl'] = $relativeUrl;
+                }
+            }
+        }
+
+        if ($section === 'examenes') {
+            $data['payload'] = json_encode($decoded, JSON_THROW_ON_ERROR);
+        }
+
         // Verifica que el IMC coincida con el peso y la talla registrados.
         if ($section === 'signos-vitales' && is_array($decoded)) {
             foreach ($decoded as $measure) {
-                if (!is_array($measure)) {
+                if (! is_array($measure)) {
                     continue;
                 }
 
@@ -232,7 +338,7 @@ class StudentCaseController extends Controller
                     $peso > 0 &&
                     $talla > 0 &&
                     (
-                        !is_numeric($imc) ||
+                        ! is_numeric($imc) ||
                         abs(
                             (float) $imc -
                             $peso / (($talla / 100) ** 2)
@@ -247,21 +353,30 @@ class StudentCaseController extends Controller
             }
         }
 
-        $saved = CaseSection::updateOrCreate(
-            [
-                'student_case_id' => $record->id,
-                'clave' => $section
-            ],
-            $data
-        );
+        // COR-QA-002 INC-021: serializar el guardado con la entrega definitiva.
+        $saved = DB::transaction(function () use ($record, $section, $data) {
+            $locked = StudentCase::with('assignment.clinicalCase')
+                ->whereKey($record->id)
+                ->lockForUpdate()
+                ->firstOrFail();
 
-        $record->touch();
+            FourthYear::requireEditable($locked);
+
+            $saved = CaseSection::updateOrCreate([
+                'student_case_id' => $locked->id,
+                'clave' => $section,
+            ], $data);
+
+            $locked->touch();
+
+            return $saved;
+        });
 
         return response()->json([
             'message' => 'Registro guardado correctamente.',
             'assignment_id' => $record->case_assignment_id,
             'student_id' => $record->estudiante_id,
-            'updated_at' => $saved->updated_at->toIso8601String()
+            'updated_at' => $saved->updated_at->toIso8601String(),
         ]);
     }
 
@@ -279,7 +394,7 @@ class StudentCaseController extends Controller
 
             FourthYear::requireEditable($locked);
 
-            if (!$locked->sections()->where('clave', 'destino')->exists()) {
+            if (! $locked->sections()->where('clave', 'destino')->exists()) {
                 abort(
                     422,
                     'Guarda primero la sección final Destino y cierre.'
@@ -288,7 +403,7 @@ class StudentCaseController extends Controller
 
             $locked->update([
                 'estado' => 'Entregada',
-                'submitted_at' => now()
+                'submitted_at' => now(),
             ]);
 
             ActivityAudit::submission($request->user(), $locked);
@@ -301,11 +416,10 @@ class StudentCaseController extends Controller
 
         return response()->json([
             'message' => 'Ficha entregada. Ya no puede modificarse.',
-            'submitted_at' => $submitted->submitted_at->toIso8601String()
+            'submitted_at' => $submitted->submitted_at->toIso8601String(),
         ]);
     }
 
-    /** Archivos de exámenes privados: se asocian a la ficha y al usuario autorizado. */
     public function uploadExamFile(
         Request $request,
         string $code,
@@ -318,25 +432,56 @@ class StudentCaseController extends Controller
         FourthYear::requireEditable($record);
 
         $request->validate([
-            'archivo' => 'required|file|mimes:jpg,jpeg,png,pdf|max:10240'
+            'archivo' => 'required|file|mimes:jpg,jpeg,png,pdf|max:10240',
         ]);
 
         $file = $request->file('archivo');
         $filename = $file->hashName();
 
-        $path = $file->storeAs(
-            "clinical-exams/{$record->id}",
-            $filename,
-            'local'
-        );
+        // COR-QA-002 INC-020: controlar errores de escritura del disco.
+        try {
+            $path = $file->storeAs(
+                "clinical-exams/{$record->id}",
+                $filename,
+                'local'
+            );
+        } catch (FilesystemException $exception) {
+            report($exception);
+            abort(503, 'No fue posible almacenar el archivo adjunto. Intente nuevamente.');
+        }
+
+        abort_if($path === false, 503, 'No fue posible almacenar el archivo adjunto. Intente nuevamente.');
+
+        // COR-QA-002 INC-017 a INC-019: comprobar el estado actualizado
+        // después de escribir, sin mantener un bloqueo durante la transferencia.
+        try {
+            DB::transaction(function () use ($record) {
+                $locked = StudentCase::with('assignment.clinicalCase')
+                    ->whereKey($record->id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                FourthYear::requireEditable($locked);
+            });
+        } catch (\Throwable $exception) {
+            try {
+                if (! \Storage::disk('local')->delete($path)) {
+                    report(new \RuntimeException('No fue posible limpiar un adjunto rechazado.'));
+                }
+            } catch (\Throwable $cleanupException) {
+                report($cleanupException);
+            }
+
+            throw $exception;
+        }
 
         return response()->json([
             'message' => 'Archivo subido correctamente.',
             'path' => $path,
             'url' => route('delivery.student.file', [
                 'code' => $code,
-                'filename' => $filename
-            ]),
+                'filename' => $filename,
+            ], false),
             'name' => $file->getClientOriginalName(),
             'mime' => $file->getMimeType(),
             'size' => $file->getSize(),
@@ -366,13 +511,19 @@ class StudentCaseController extends Controller
             404
         );
 
-        return response()->file(
+        $response = response()->file(
             \Storage::disk('local')->path($path),
             [
-                'Cache-Control' => 'private, no-store, max-age=0',
                 'X-Content-Type-Options' => 'nosniff',
                 'Content-Disposition' => 'inline',
             ]
         );
+
+        // COR-QA-002 INC-007: impedir almacenamiento en cachés públicas.
+        $response->setPrivate();
+        $response->headers->addCacheControlDirective('no-store');
+        $response->setMaxAge(0);
+
+        return $response;
     }
 }

@@ -1,0 +1,436 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\CaseAssignment;
+use App\Models\ClinicalCase;
+use App\Models\StudentCase;
+use App\Models\User;
+use App\Support\FourthYear;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
+use Tests\TestCase;
+
+class ExamAttachmentSecurityTest extends TestCase
+{
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Storage::fake('local');
+    }
+
+    private function student(string $course = '4° A'): User
+    {
+        $user = User::factory()->create([
+            'nivel_educativo' => '4_medio', 'curso' => $course, 'activo' => true,
+        ]);
+        $user->assignRole('estudiante');
+        return $user;
+    }
+
+    private function assignment(string $code = 'CAS-ADJ-QA'): CaseAssignment
+    {
+        $teacher = User::factory()->create(['activo' => true]);
+        $teacher->assignRole('docente');
+        $case = ClinicalCase::create([
+            'docente_id' => $teacher->id, 'codigo' => $code,
+            'titulo' => 'Exámenes QA', 'descripcion' => 'Datos ficticios de prueba.',
+            'nivel' => '4.º medio', 'tipo' => 'Tarea', 'estado' => 'Publicado',
+            'servicio' => 'Servicio de urgencias', 'duracion' => 90,
+        ]);
+        return CaseAssignment::create([
+            'clinical_case_id' => $case->id, 'docente_id' => $teacher->id,
+            'nivel' => '4.º medio', 'curso' => '4.º Medio A',
+            'inicio' => now()->subMinutes(10), 'termino' => now()->addDay(),
+            'estado' => 'Activa',
+        ]);
+    }
+
+    private function record(User $student, CaseAssignment $assignment, array $extra = []): StudentCase
+    {
+        return StudentCase::create(array_merge([
+            'case_assignment_id' => $assignment->id, 'estudiante_id' => $student->id,
+            'started_at' => now(), 'estado' => 'En desarrollo',
+        ], $extra));
+    }
+
+    private function upload(User $student, string $code = 'CAS-ADJ-QA', ?UploadedFile $file = null, array $headers = [])
+    {
+        return $this->actingAs($student)->post("/4to/casos/{$code}/secciones/examenes/upload", [
+            'archivo' => $file ?? UploadedFile::fake()->create('resultado.pdf', 20, 'application/pdf'),
+        ], array_merge(['Accept' => 'application/json'], $headers));
+    }
+
+    public function test_valid_pdf_is_stored_in_own_record_directory(): void
+    {
+        $a = $this->assignment(); $s = $this->student(); $r = $this->record($s, $a);
+        $response = $this->upload($s)->assertOk();
+        $path = $response->json('path');
+        $this->assertStringStartsWith("clinical-exams/{$r->id}/", $path);
+        Storage::disk('local')->assertExists($path);
+    }
+
+    public function test_valid_png_is_accepted(): void
+    {
+        $this->assignment(); $s = $this->student();
+        $response = $this->upload($s, file: UploadedFile::fake()->image('resultado.png'))->assertOk();
+        Storage::disk('local')->assertExists($response->json('path'));
+    }
+
+    public function test_invalid_format_is_rejected(): void
+    {
+        $this->assignment();
+        $this->upload($this->student(), file: UploadedFile::fake()->create('archivo.txt', 1, 'text/plain'))->assertUnprocessable();
+        $this->assertSame([], Storage::disk('local')->allFiles());
+    }
+
+    public function test_file_over_ten_megabytes_is_rejected(): void
+    {
+        $this->assignment();
+        $this->upload($this->student(), file: UploadedFile::fake()->create('grande.pdf', 10241, 'application/pdf'))->assertUnprocessable();
+        $this->assertSame([], Storage::disk('local')->allFiles());
+    }
+
+    public function test_submitted_record_rejects_upload(): void
+    {
+        $a = $this->assignment(); $s = $this->student();
+        $this->record($s, $a, ['submitted_at' => now(), 'estado' => 'Entregada']);
+        $this->upload($s)->assertStatus(423);
+        $this->assertSame([], Storage::disk('local')->allFiles());
+    }
+
+    public function test_expired_record_rejects_upload(): void
+    {
+        $a = $this->assignment(); $s = $this->student();
+        $this->record($s, $a, ['started_at' => now()->subMinutes(91)]);
+        $this->upload($s)->assertStatus(423);
+        $this->assertSame([], Storage::disk('local')->allFiles());
+    }
+
+    public function test_owner_can_download_with_private_headers(): void
+    {
+        $this->assignment(); $s = $this->student();
+        $response = $this->upload($s)->assertOk();
+        $download = $this->actingAs($s)->get($response->json('url'))->assertOk();
+        $download->assertHeader('X-Content-Type-Options', 'nosniff');
+        $this->assertStringContainsString('no-store', $download->headers->get('Cache-Control'));
+        $this->assertStringContainsString('private', $download->headers->get('Cache-Control'));
+    }
+
+    public function test_other_student_cannot_download_attachment(): void
+    {
+        $a = $this->assignment(); $owner = $this->student(); $other = $this->student();
+        $this->record($other, $a);
+        $response = $this->upload($owner)->assertOk();
+        $this->actingAs($other)->get($response->json('url'))->assertNotFound();
+    }
+
+    public function test_attachment_cannot_be_downloaded_through_another_case(): void
+    {
+        $this->assignment(); $b = $this->assignment('CAS-ADJ-OTRO'); $s = $this->student();
+        $this->record($s, $b);
+        $response = $this->upload($s)->assertOk();
+        $this->actingAs($s)->get('/4to/casos/CAS-ADJ-OTRO/archivos/'.basename($response->json('path')))->assertNotFound();
+    }
+
+    public function test_guest_cannot_download_attachment(): void
+    {
+        $this->assignment(); $s = $this->student();
+        $response = $this->upload($s)->assertOk();
+        $this->app['auth']->guard('web')->logout();
+        $this->getJson($response->json('url'))->assertUnauthorized();
+    }
+
+    public function test_invalid_filename_is_rejected(): void
+    {
+        $a = $this->assignment(); $s = $this->student(); $this->record($s, $a);
+        $this->actingAs($s)->get('/4to/casos/CAS-ADJ-QA/archivos/invalido.txt')->assertNotFound();
+    }
+
+    public function test_wrong_course_cannot_upload(): void
+    {
+        $this->assignment();
+        $this->upload($this->student('4° B'))->assertNotFound();
+        $this->assertSame([], Storage::disk('local')->allFiles());
+    }
+
+    public function test_upload_rejects_wrong_student_context(): void
+    {
+        $this->assignment(); $s = $this->student(); $other = $this->student();
+        $this->upload($s, headers: ['X-Ficha-Student-Id' => (string) $other->id])->assertStatus(409);
+        $this->assertSame([], Storage::disk('local')->allFiles());
+    }
+
+    public function test_upload_rejects_wrong_assignment_context(): void
+    {
+        $a = $this->assignment(); $s = $this->student();
+        $this->upload($s, headers: ['X-Ficha-Assignment-Id' => (string) ($a->id + 999)])->assertStatus(409);
+        $this->assertSame([], Storage::disk('local')->allFiles());
+    }
+
+    private function saveReference(User $student, string $path, string $url)
+    {
+        return $this->actingAs($student)->putJson('/4to/casos/CAS-ADJ-QA/secciones/examenes', [
+            'storage_key' => FourthYear::storageKey('examenes', 'CAS-ADJ-QA'),
+            'storage_type' => 'session',
+            'payload' => json_encode([['id' => 'sol-qa', 'materiales' => [[
+                'id' => 'mat-qa', 'archivoPath' => $path, 'archivoUrl' => $url,
+                'archivoNombre' => 'resultado.pdf', 'mime' => 'application/pdf',
+            ]]]]),
+        ]);
+    }
+
+    public function test_own_attachment_reference_can_be_saved(): void
+    {
+        $this->assignment(); $s = $this->student();
+        $response = $this->upload($s)->assertOk();
+        $this->saveReference($s, $response->json('path'), $response->json('url'))->assertOk();
+    }
+
+    public function test_foreign_attachment_reference_is_rejected(): void
+    {
+        $a = $this->assignment(); $owner = $this->student(); $other = $this->student();
+        $r = $this->record($other, $a);
+        $response = $this->upload($owner)->assertOk();
+        $this->saveReference($other, $response->json('path'), $response->json('url'))->assertUnprocessable();
+        $this->assertDatabaseMissing('case_sections', ['student_case_id' => $r->id, 'clave' => 'examenes']);
+    }
+
+    public function test_nonexistent_attachment_reference_is_rejected(): void
+    {
+        $a = $this->assignment(); $s = $this->student(); $r = $this->record($s, $a);
+        $filename = str_repeat('a', 40).'.pdf';
+        $this->saveReference($s, "clinical-exams/{$r->id}/{$filename}", url("/4to/casos/CAS-ADJ-QA/archivos/{$filename}"))->assertUnprocessable();
+        $this->assertDatabaseMissing('case_sections', ['student_case_id' => $r->id, 'clave' => 'examenes']);
+    }
+
+    private function saveIntegrityPayload(User $student, array $payload)
+    {
+        return $this->actingAs($student)->putJson('/4to/casos/CAS-ADJ-QA/secciones/examenes', [
+            'storage_key' => FourthYear::storageKey('examenes', 'CAS-ADJ-QA'),
+            'storage_type' => 'session',
+            'payload' => json_encode($payload, JSON_THROW_ON_ERROR),
+        ]);
+    }
+
+    private function integrityMaterial($response, string $id): array
+    {
+        return ['id' => $id, 'archivoPath' => $response->json('path'),
+            'archivoUrl' => $response->json('url'), 'archivoNombre' => 'resultado.pdf',
+            'mime' => 'application/pdf'];
+    }
+
+    public function test_integrity_distinct_attachments_remain_independent(): void
+    {
+        $a = $this->assignment(); $s = $this->student(); $r = $this->record($s, $a);
+        $first = $this->integrityMaterial($this->upload($s)->assertOk(), 'mat-1');
+        $second = $this->integrityMaterial($this->upload($s)->assertOk(), 'mat-2');
+        $this->assertNotSame($first['archivoPath'], $second['archivoPath']);
+        $payload = [['id' => 'sol-1', 'materiales' => [$first]], ['id' => 'sol-2', 'materiales' => [$second]]];
+        $this->saveIntegrityPayload($s, $payload)->assertOk();
+        $stored = \Illuminate\Support\Facades\DB::table('case_sections')->where('student_case_id', $r->id)->where('clave', 'examenes')->value('payload');
+        $this->assertSame($payload, json_decode($stored, true));
+    }
+
+    public function test_integrity_duplicate_attachment_across_requests_is_rejected(): void
+    {
+        $a = $this->assignment(); $s = $this->student(); $r = $this->record($s, $a);
+        $first = $this->integrityMaterial($this->upload($s)->assertOk(), 'mat-1');
+        $second = array_replace($first, ['id' => 'mat-2']);
+        $this->saveIntegrityPayload($s, [['id' => 'sol-1', 'materiales' => [$first]], ['id' => 'sol-2', 'materiales' => [$second]]])->assertUnprocessable();
+        $this->assertDatabaseMissing('case_sections', ['student_case_id' => $r->id, 'clave' => 'examenes']);
+    }
+
+    public function test_integrity_wrong_url_is_rejected(): void
+    {
+        $a = $this->assignment(); $s = $this->student(); $r = $this->record($s, $a);
+        $file = $this->upload($s)->assertOk();
+        $this->saveReference($s, $file->json('path'), 'https://example.invalid/archivo.pdf')->assertUnprocessable();
+        $this->assertDatabaseMissing('case_sections', ['student_case_id' => $r->id, 'clave' => 'examenes']);
+    }
+
+    public function test_integrity_traversal_path_is_rejected(): void
+    {
+        $a = $this->assignment(); $s = $this->student(); $r = $this->record($s, $a);
+        $file = $this->upload($s)->assertOk();
+        $this->saveReference($s, "clinical-exams/{$r->id}/../{$r->id}/".basename($file->json('path')), $file->json('url'))->assertUnprocessable();
+        $this->assertDatabaseMissing('case_sections', ['student_case_id' => $r->id, 'clave' => 'examenes']);
+    }
+
+    public function test_integrity_result_without_attachment_is_allowed(): void
+    {
+        $a = $this->assignment(); $s = $this->student(); $r = $this->record($s, $a);
+        $payload = [['id' => 'sol-1', 'materiales' => [['id' => 'mat-1', 'archivoPath' => null, 'archivoUrl' => null, 'descripcion' => 'Resultado ficticio']]]];
+        $this->saveIntegrityPayload($s, $payload)->assertOk();
+        $this->assertDatabaseHas('case_sections', ['student_case_id' => $r->id, 'clave' => 'examenes']);
+    }
+
+    public function test_integrity_storage_failure_returns_controlled_error(): void
+    {
+        $this->assignment(); $s = $this->student();
+        $disk = \Mockery::mock(\Illuminate\Filesystem\FilesystemAdapter::class);
+        $disk->shouldReceive('putFileAs')->once()->andReturn(false);
+        Storage::shouldReceive('disk')->with('local')->andReturn($disk);
+        $this->upload($s)->assertStatus(503)->assertJsonStructure(['message']);
+    }
+
+    public function test_integrity_expired_record_rejects_reference_save(): void
+    {
+        $a = $this->assignment(); $s = $this->student(); $r = $this->record($s, $a);
+        $file = $this->upload($s)->assertOk();
+        $r->update(['started_at' => now()->subMinutes(91)]);
+        $this->saveReference($s, $file->json('path'), $file->json('url'))->assertStatus(423);
+        $this->assertDatabaseMissing('case_sections', ['student_case_id' => $r->id, 'clave' => 'examenes']);
+    }
+
+    public function test_integrity_submitted_record_rejects_reference_save(): void
+    {
+        $a = $this->assignment(); $s = $this->student(); $r = $this->record($s, $a);
+        $file = $this->upload($s)->assertOk();
+        $r->update(['submitted_at' => now(), 'estado' => 'Entregada']);
+        $this->saveReference($s, $file->json('path'), $file->json('url'))->assertStatus(423);
+        $this->assertDatabaseMissing('case_sections', ['student_case_id' => $r->id, 'clave' => 'examenes']);
+    }
+
+    private function portabilityRoute(string $path): string
+    {
+        return route('delivery.student.file', [
+            'code' => 'CAS-ADJ-QA',
+            'filename' => basename($path),
+        ], false);
+    }
+
+    private function portabilityStoredUrl(StudentCase $record): string
+    {
+        $payload = \Illuminate\Support\Facades\DB::table('case_sections')
+            ->where('student_case_id', $record->id)->where('clave', 'examenes')->value('payload');
+        return json_decode($payload, true, 512, JSON_THROW_ON_ERROR)[0]['materiales'][0]['archivoUrl'];
+    }
+
+    public function test_portability_relative_reference_is_accepted(): void
+    {
+        $this->assignment(); $s = $this->student();
+        $file = $this->upload($s)->assertOk();
+        $this->saveReference($s, $file->json('path'), $this->portabilityRoute($file->json('path')))->assertOk();
+    }
+
+    public function test_portability_authorized_legacy_origin_is_normalized(): void
+    {
+        config(['app.legacy_attachment_origins' => ['https://legacy.example.invalid']]);
+        $a = $this->assignment(); $s = $this->student(); $r = $this->record($s, $a);
+        $file = $this->upload($s)->assertOk();
+        $relative = $this->portabilityRoute($file->json('path'));
+        $this->saveReference($s, $file->json('path'), 'https://legacy.example.invalid'.$relative)->assertOk();
+        $this->assertSame($relative, $this->portabilityStoredUrl($r));
+    }
+
+    public function test_portability_external_origin_with_valid_path_is_rejected(): void
+    {
+        config(['app.legacy_attachment_origins' => ['https://legacy.example.invalid']]);
+        $a = $this->assignment(); $s = $this->student(); $r = $this->record($s, $a);
+        $file = $this->upload($s)->assertOk();
+        $relative = $this->portabilityRoute($file->json('path'));
+        $this->saveReference($s, $file->json('path'), 'https://external.example.invalid'.$relative)->assertUnprocessable();
+        $this->assertDatabaseMissing('case_sections', ['student_case_id' => $r->id, 'clave' => 'examenes']);
+    }
+
+    public function test_portability_url_of_another_file_is_rejected(): void
+    {
+        $a = $this->assignment(); $s = $this->student(); $r = $this->record($s, $a);
+        $first = $this->upload($s)->assertOk();
+        $second = $this->upload($s)->assertOk();
+        $this->saveReference($s, $first->json('path'), $second->json('url'))->assertUnprocessable();
+        $this->assertDatabaseMissing('case_sections', ['student_case_id' => $r->id, 'clave' => 'examenes']);
+    }
+
+    public function test_portability_upload_returns_relative_download_route(): void
+    {
+        $this->assignment(); $s = $this->student();
+        $file = $this->upload($s)->assertOk();
+        $this->assertSame($this->portabilityRoute($file->json('path')), $file->json('url'));
+        $this->actingAs($s)->get($file->json('url'))->assertOk();
+    }
+
+    public function test_portability_persisted_reference_is_domain_independent(): void
+    {
+        $a = $this->assignment(); $s = $this->student(); $r = $this->record($s, $a);
+        $file = $this->upload($s)->assertOk();
+        $relative = $this->portabilityRoute($file->json('path'));
+        $absolute = route('delivery.student.file', ['code' => 'CAS-ADJ-QA', 'filename' => basename($file->json('path'))]);
+        $this->saveReference($s, $file->json('path'), $absolute)->assertOk();
+        $this->assertSame($relative, $this->portabilityStoredUrl($r));
+        $snapshot = $this->actingAs($s)->getJson('/4to/casos/CAS-ADJ-QA/secciones')->assertOk();
+        $section = collect($snapshot->json('data'))->firstWhere('clave', 'examenes');
+        $this->assertNotNull($section);
+        $this->assertSame($relative, json_decode($section['payload'], true, 512, JSON_THROW_ON_ERROR)[0]['materiales'][0]['archivoUrl']);
+    }
+
+    private function concurrencyDiskAfterWrite(callable $change): void
+    {
+        $real = Storage::disk('local');
+        $disk = \Mockery::mock($real)->makePartial();
+        $disk->shouldReceive('putFileAs')->once()->andReturnUsing(function (...$args) use ($real, $change) {
+            $path = $real->putFileAs(...$args);
+            $change();
+            return $path;
+        });
+        Storage::shouldReceive('disk')->with('local')->andReturn($disk);
+    }
+
+    public function test_concurrency_expiry_during_upload_is_rejected(): void
+    {
+        $a = $this->assignment(); $s = $this->student(); $r = $this->record($s, $a);
+        $this->concurrencyDiskAfterWrite(fn () => $r->update(['started_at' => now()->subMinutes(91)]));
+        $this->upload($s)->assertStatus(423);
+    }
+
+    public function test_concurrency_submission_during_upload_is_rejected(): void
+    {
+        $a = $this->assignment(); $s = $this->student(); $r = $this->record($s, $a);
+        $this->concurrencyDiskAfterWrite(fn () => $r->update(['submitted_at' => now(), 'estado' => 'Entregada']));
+        $this->upload($s)->assertStatus(423);
+    }
+
+    public function test_concurrency_rejected_upload_leaves_no_residual_file(): void
+    {
+        $a = $this->assignment(); $s = $this->student(); $r = $this->record($s, $a);
+        $real = Storage::disk('local');
+        $this->concurrencyDiskAfterWrite(fn () => $r->update(['started_at' => now()->subMinutes(91)]));
+        $this->upload($s);
+        $this->assertSame([], $real->allFiles());
+    }
+
+    public function test_concurrency_storage_exception_returns_controlled_error(): void
+    {
+        $this->assignment(); $s = $this->student();
+        $disk = \Mockery::mock(\Illuminate\Filesystem\FilesystemAdapter::class);
+        $disk->shouldReceive('putFileAs')->once()->andThrow(\League\Flysystem\UnableToWriteFile::atLocation('qa.pdf', 'Simulated write failure'));
+        Storage::shouldReceive('disk')->with('local')->andReturn($disk);
+        $this->upload($s)->assertStatus(503)->assertJsonStructure(['message']);
+    }
+
+    public function test_concurrency_two_uploads_in_same_record_remain_independent(): void
+    {
+        $this->assignment(); $s = $this->student();
+        $first = $this->upload($s)->assertOk();
+        $second = $this->upload($s)->assertOk();
+        $this->assertNotSame($first->json('path'), $second->json('path'));
+        Storage::disk('local')->assertExists([$first->json('path'), $second->json('path')]);
+    }
+
+    public function test_concurrency_expiry_during_reference_validation_prevents_save(): void
+    {
+        $a = $this->assignment(); $s = $this->student(); $r = $this->record($s, $a);
+        $file = $this->upload($s)->assertOk();
+        $real = Storage::disk('local');
+        $disk = \Mockery::mock($real)->makePartial();
+        $disk->shouldReceive('exists')->once()->with($file->json('path'))->andReturnUsing(function ($path) use ($real, $r) {
+            $exists = $real->exists($path);
+            $r->update(['started_at' => now()->subMinutes(91)]);
+            return $exists;
+        });
+        Storage::shouldReceive('disk')->with('local')->andReturn($disk);
+        $this->saveReference($s, $file->json('path'), $file->json('url'))->assertStatus(423);
+        $this->assertDatabaseMissing('case_sections', ['student_case_id' => $r->id, 'clave' => 'examenes']);
+    }
+}

@@ -1750,9 +1750,9 @@
                                     <textarea id="descripcionMaterial" maxlength="1500" placeholder="Contexto del material adjunto..."></textarea>
                                 </div>
                             </div>
-                            <p class="exa-notice">Puedes guardar el resultado sin adjuntar un archivo. Si seleccionas uno,
-                                estará disponible solo durante esta sesión: actualmente la plataforma conserva los
-                                datos del resultado en Laravel, pero no almacena permanentemente los archivos.</p>
+                            <p class="exa-notice">Puedes guardar el resultado sin adjuntar un archivo. Los archivos guardados
+                                se almacenan de forma privada en el servidor y pueden consultarse desde la ficha
+                                con una sesión autorizada.</p>
                             <div class="exa-actions"><button type="button" id="cancelarMaterial"
                                     class="anamnesis-button">Cancelar</button><button type="submit"
                                     class="anamnesis-button primary">Guardar material</button></div>
@@ -1850,11 +1850,16 @@
             } catch (e) {
                 console.warn('No fue posible cargar solicitudes', e);
             }
-            // Los objetos File y las URL temporales no se almacenan en sessionStorage.
-            // BACKEND LARAVEL: guardar solicitudes y adjuntos en tablas relacionadas por solicitud_id,
-            // asociar usuario mediante Auth::id(), caso mediante identificador validado en servidor,
-            // validar tipo/tamaño del archivo y guardar en Storage; servir con autorización.
-            const archivosEnMemoria = new Map();
+            // COR-QA-002 / INC-023: utilizar exclusivamente la ruta privada del caso actual.
+            function rutaArchivoPrivado(mat) {
+                if (!window.__FICHA_4TO?.codigo || typeof mat.archivoPath !== 'string' ||
+                    typeof mat.archivoUrl !== 'string') return null;
+                const match = /^clinical-exams\/[0-9]+\/([a-zA-Z0-9]{40}\.(?:jpg|jpeg|png|pdf))$/.exec(mat.archivoPath);
+                if (!match) return null;
+                const expected = `/4to/casos/${encodeURIComponent(casoId)}/archivos/${match[1]}`;
+                if (mat.archivoUrl !== expected && mat.archivoUrl !== location.origin + expected) return null;
+                return expected;
+            }
             const ahora = () => {
                 const d = new Date();
                 return {
@@ -2059,11 +2064,6 @@
                     borrar.addEventListener('click', () => abrirConfirmacion('Eliminar solicitud',
                         '¿Eliminar esta solicitud y todos sus materiales asociados? Esta acción no se puede deshacer.',
                         () => {
-                            sol.materiales.forEach(m => {
-                                const file = archivosEnMemoria.get(m.id);
-                                if (file) URL.revokeObjectURL(file);
-                                archivosEnMemoria.delete(m.id);
-                            });
                             solicitudes = solicitudes.filter(s => s.id !== sol.id);
                             persistir();
                             render();
@@ -2134,13 +2134,16 @@
                 add('Estado', mat.estado);
                 add('Archivo', mat.archivoNombre || 'Sin archivo adjunto');
                 add('Descripción', mat.descripcion || 'Sin descripción');
-                const url = archivosEnMemoria.get(mat.id);
+                const url = rutaArchivoPrivado(mat);
                 if (url) {
                     if (mat.mime?.startsWith('image/')) {
                         const img = document.createElement('img');
                         img.src = url;
                         img.alt = mat.nombre;
                         img.className = 'exa-preview';
+                        img.addEventListener('error', () => {
+                            vista.replaceChildren(texto('p', 'No se pudo abrir este archivo. Consulta con tu docente si el problema continúa.'));
+                        }, { once: true });
                         vista.append(img);
                     } else if (mat.mime === 'application/pdf') {
                         const link = document.createElement('a');
@@ -2149,6 +2152,8 @@
                         link.rel = 'noopener noreferrer';
                         link.textContent = 'Abrir documento PDF';
                         vista.append(link);
+                    } else {
+                        vista.append(texto('p', 'Formato de archivo no compatible con el visor.'));
                     }
                 } else {
                     vista.append(texto('p', mat.archivoNombre
@@ -2164,9 +2169,6 @@
                     abrirConfirmacion('Eliminar material',
                         '¿Eliminar este archivo asociado a la solicitud? Esta acción no se puede deshacer.',
                         () => {
-                            const url = archivosEnMemoria.get(mat.id);
-                            if (url) URL.revokeObjectURL(url);
-                            archivosEnMemoria.delete(mat.id);
                             sol.materiales = sol.materiales.filter(m => m.id !== mat.id);
                             persistir();
                             render();
