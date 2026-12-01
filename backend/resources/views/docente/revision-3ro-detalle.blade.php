@@ -33,7 +33,7 @@
     @endforelse
     <section class="panel2">
         <h2>Retroalimentación y evaluación manual</h2>
-        <p>Para 3.º medio CESFAM todavía se debe acordar la rúbrica oficial; si se registra nota o porcentaje, son ingresados manualmente por el docente.</p>
+        <p>Esta modalidad permite registrar manualmente la retroalimentaci&oacute;n y la calificaci&oacute;n del estudiante. Puedes guardar un borrador sin calificaci&oacute;n. Para finalizar, debes ingresar una nota y un porcentaje de logro coherentes con la escala de evaluaci&oacute;n.</p>
         <p>Revisa la información registrada por el estudiante y consigna los resultados de su evaluación.</p>
         @if(session('ok'))<p role="status">{{ session('ok') }}</p>@endif
         @if($errors->any())<p role="alert">{{ $errors->first() }}</p>@endif

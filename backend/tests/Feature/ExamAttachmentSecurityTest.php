@@ -433,4 +433,114 @@ class ExamAttachmentSecurityTest extends TestCase
         $this->saveReference($s, $file->json('path'), $file->json('url'))->assertStatus(423);
         $this->assertDatabaseMissing('case_sections', ['student_case_id' => $r->id, 'clave' => 'examenes']);
     }
+
+    private function qaTeacherAttachment(bool $associated = true, bool $png = false): array
+    {
+        $a = $this->assignment();
+        $s = $this->student();
+        $r = $this->record($s, $a);
+        $pdf = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n";
+        $second = strpos($pdf, "2 0 obj");
+        $xref = strlen($pdf);
+        $pdf .= sprintf("xref\n0 3\n0000000000 65535 f \n0000000009 00000 n \n%010d 00000 n \ntrailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n{$xref}\n%%%%EOF\n", $second);
+        $file = $this->upload($s, file: $png ? UploadedFile::fake()->image('resultado.png') : UploadedFile::fake()->createWithContent('resultado.pdf', $pdf))->assertOk();
+        if ($associated) {
+            $this->saveReference($s, $file->json('path'), $file->json('url'))->assertOk();
+        }
+        $r->update(['submitted_at' => now(), 'estado' => 'Entregada']);
+        return [$a, $s, $r, $file->json('path')];
+    }
+
+    private function qaTeacherFileUrl(StudentCase $r, string $path): string
+    {
+        return '/docente/fichas/'.$r->id.'/archivos/'.basename($path);
+    }
+
+    public function test_c26_case_owner_can_read_pdf(): void
+    {
+        [$a, $s, $r, $path] = $this->qaTeacherAttachment();
+        $other = User::factory()->create(['activo' => true]);
+        $other->assignRole('docente');
+        $a->update(['docente_id' => $other->id]);
+        $this->actingAs(User::findOrFail($a->clinicalCase->docente_id))->getJson($this->qaTeacherFileUrl($r, $path))->assertOk()->assertHeader('Content-Type', 'application/pdf');
+    }
+
+    public function test_c27_case_owner_can_read_png(): void
+    {
+        [$a, $s, $r, $path] = $this->qaTeacherAttachment(png: true);
+        $this->actingAs(User::findOrFail($a->docente_id))->getJson($this->qaTeacherFileUrl($r, $path))->assertOk()->assertHeader('Content-Type', 'image/png');
+    }
+
+    public function test_c28_assignment_teacher_can_read(): void
+    {
+        [$a, $s, $r, $path] = $this->qaTeacherAttachment();
+        $teacher = User::factory()->create(['activo' => true]);
+        $teacher->assignRole('docente');
+        $a->update(['docente_id' => $teacher->id]);
+        $this->actingAs($teacher)->getJson($this->qaTeacherFileUrl($r, $path))->assertOk();
+    }
+
+    public function test_c29_admin_can_read(): void
+    {
+        [$a, $s, $r, $path] = $this->qaTeacherAttachment();
+        $admin = User::factory()->create(['activo' => true]);
+        $admin->assignRole('administrador');
+        $this->actingAs($admin)->getJson($this->qaTeacherFileUrl($r, $path))->assertOk();
+    }
+
+    public function test_c30_unrelated_teacher_is_forbidden(): void
+    {
+        [$a, $s, $r, $path] = $this->qaTeacherAttachment();
+        $teacher = User::factory()->create(['activo' => true]);
+        $teacher->assignRole('docente');
+        $this->actingAs($teacher)->getJson($this->qaTeacherFileUrl($r, $path))->assertForbidden();
+    }
+
+    public function test_c31_student_is_forbidden(): void
+    {
+        [$a, $s, $r, $path] = $this->qaTeacherAttachment();
+        $this->actingAs($s)->getJson($this->qaTeacherFileUrl($r, $path))->assertForbidden();
+    }
+
+    public function test_c32_guest_is_unauthorized(): void
+    {
+        [$a, $s, $r, $path] = $this->qaTeacherAttachment();
+        $this->app['auth']->guard('web')->logout();
+        $this->getJson($this->qaTeacherFileUrl($r, $path))->assertUnauthorized();
+    }
+
+    public function test_c33_missing_file_is_not_found(): void
+    {
+        [$a, $s, $r, $path] = $this->qaTeacherAttachment();
+        Storage::disk('local')->delete($path);
+        $this->actingAs(User::findOrFail($a->docente_id))->getJson($this->qaTeacherFileUrl($r, $path))->assertNotFound();
+    }
+
+    public function test_c34_other_record_file_is_not_found(): void
+    {
+        [$a, $s, $r, $path] = $this->qaTeacherAttachment();
+        $other = $this->record($this->student(), $a);
+        $this->actingAs(User::findOrFail($a->docente_id))->getJson($this->qaTeacherFileUrl($other, $path))->assertNotFound();
+    }
+
+    public function test_c35_invalid_filename_is_not_found(): void
+    {
+        [$a, $s, $r, $path] = $this->qaTeacherAttachment();
+        $this->actingAs(User::findOrFail($a->docente_id))->getJson($this->qaTeacherFileUrl($r, 'invalid.txt'))->assertNotFound();
+    }
+
+    public function test_c36_unassociated_file_is_not_found(): void
+    {
+        [$a, $s, $r, $path] = $this->qaTeacherAttachment(associated: false);
+        $this->actingAs(User::findOrFail($a->docente_id))->getJson($this->qaTeacherFileUrl($r, $path))->assertNotFound();
+    }
+
+    public function test_c37_teacher_file_has_private_headers(): void
+    {
+        [$a, $s, $r, $path] = $this->qaTeacherAttachment();
+        $response = $this->actingAs(User::findOrFail($a->docente_id))->getJson($this->qaTeacherFileUrl($r, $path))->assertOk();
+        $response->assertHeader('X-Content-Type-Options', 'nosniff');
+        $this->assertStringContainsString('private', $response->headers->get('Cache-Control'));
+        $this->assertStringContainsString('no-store', $response->headers->get('Cache-Control'));
+    }
 }

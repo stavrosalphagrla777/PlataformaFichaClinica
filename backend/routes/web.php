@@ -148,6 +148,7 @@ Route::middleware(['auth', 'role:docente|administrador'])
         Route::post('/revision-3ro/{record}/evaluar', [\App\Http\Controllers\Delivery\ThirdReviewController::class, 'feedback'])->name('revision-3ro.evaluar');
         Route::get('/fichas/datos', [ReviewController::class, 'index'])->name('reviews.index');
         Route::get('/fichas/{record}', [ReviewController::class, 'show'])->name('reviews.show');
+        Route::get('/fichas/{record}/archivos/{filename}', [ReviewController::class, 'downloadExamFile'])->name('reviews.files');
         Route::post('/fichas/{record}/evaluacion', [ReviewController::class, 'evaluate'])->name('reviews.evaluate');
     });
 

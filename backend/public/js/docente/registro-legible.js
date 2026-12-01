@@ -3,10 +3,15 @@
 (function () {
     'use strict';
     const names = {
+        interpretacion: 'Interpretación', hidratacion: 'Hidratación', nutricion: 'Nutrición',
+        tipo_control: 'Tipo de control', estado_citacion: 'Estado de citación',
+        educacion_paciente: 'Educación al paciente', educacion_confirmada: 'Educación confirmada',
+        tipoControl: 'Tipo de control', estadoCitacion: 'Estado de citación',
+        educacionPaciente: 'Educación al paciente', educacionConfirmada: 'Educación confirmada',
         id: 'Identificador', casoId: 'Código del caso', CasoId: 'Código del caso', actualizadoEn: 'Última actualización', ActualizadoEn: 'Última actualización',
         fechaActualizacion: 'Fecha de actualización', FechaActualizacion: 'Fecha de actualización', fecha: 'Fecha del registro',
         pas: 'Presión sistólica', pad: 'Presión diastólica', fc: 'Frecuencia cardíaca', fr: 'Frecuencia respiratoria',
-        spo2: 'Saturación de oxígeno (SpO₂)', imc: 'IMC', eva: 'Escala EVA',
+        spo2: 'Saturación de oxígeno (SpO₂)', imc: 'IMC', eva: 'Escala EVA', hgt: 'Hemoglucotest (mg/dL)', hemoglucotest: 'Hemoglucotest (mg/dL)', esi: 'Nivel ESI', temp: 'Temperatura',
         motivoConsulta: 'Motivo de consulta', MotivoConsulta: 'Motivo de consulta', enfermedadActual: 'Enfermedad actual', EnfermedadActual: 'Enfermedad actual',
         antecedentesMorbidos: 'Antecedentes mórbidos', antecedentesQuirurgicos: 'Antecedentes quirúrgicos',
         antecedentesFamiliares: 'Antecedentes familiares', detalleMorbidos: 'Detalle de antecedentes mórbidos',
@@ -39,6 +44,7 @@
     };
     const scalar = (value, key = '') => {
         if (value === null || value === undefined || value === '') return 'Sin registrar';
+        if (value === 'no_informado') return 'No informado';
         if (typeof value === 'boolean') return value ? 'Sí' : 'No';
         if (typeof value === 'number') return String(value);
         const d = dateFormat(value, key); if (d) return d;
@@ -47,7 +53,7 @@
         return 'Información disponible en el detalle';
     };
     const elem = (tag, cls, content) => {const el = document.createElement(tag); if (cls) el.className = cls; if (content !== undefined) el.textContent = String(content); return el;};
-    const skip = key => key === 'id' || key === 'casoId' || key.startsWith('_');
+    const skip = key => ['id','casoId','CasoId','archivoPath','archivoUrl','mime'].includes(key) || key.startsWith('_');
     const abcdeGroups = [
         ['A · Vía aérea y control cervical', ['obstruccion','collar','aspiracion','intubacion']],
         ['B · Ventilación', ['murmullo','simetria','ventilacion','oxigenoterapia','flujo','otroOxigeno','esfuerzo']],
@@ -56,7 +62,7 @@
         ['E · Exposición', ['lesiones','otrasDescripcion','termica','quemaduras','scq']]
     ];
 
-    function render(raw, type = '') {
+    function render(raw, type = '', recordId = null) {
         const root = elem('div', 'clinical-readable');
         if (raw == null || raw === '') { root.append(elem('p','clinical-muted','Sin datos guardados.')); return root; }
         let data = raw;
@@ -78,6 +84,18 @@
                                 const name = mat.archivoNombre || mat.nombreArchivo || mat.fileName || mat.filename || null;
                                 if (name) field('archivoNombre', name, card);
                                 else field('archivoNombre', 'Sin archivo adjunto', card);
+                                const rid = String(recordId ?? '');
+                                const path = typeof mat.archivoPath === 'string' ? mat.archivoPath : '';
+                                const parts = path.split('/');
+                                if (/^[1-9]\d*$/.test(rid) && parts.length === 3 && parts[0] === 'clinical-exams' && parts[1] === rid && /^[A-Za-z0-9]{40}\.(pdf|png|jpe?g)$/i.test(parts[2])) {
+                                    const link = elem('a','clinical-attachment-link','Abrir archivo adjunto');
+                                    link.href = '/docente/fichas/' + rid + '/archivos/' + encodeURIComponent(parts[2]);
+                                    link.target = '_blank';
+                                    link.rel = 'noopener noreferrer';
+                                    card.append(link);
+                                } else if (path) {
+                                    card.append(elem('p','clinical-muted','Archivo sin enlace disponible en esta vista.'));
+                                }
                                 walk(mat,card,depth+1,['archivoNombre','nombreArchivo','fileName','filename','id','nombre']);
                             } else walk(mat,card,depth+1);
                         });

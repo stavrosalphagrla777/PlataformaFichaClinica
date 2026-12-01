@@ -112,6 +112,8 @@ class ThirdReviewController extends Controller
             ]);
         }
 
+        \App\Support\ManualEvaluationValidation::validate($data);
+
         DB::transaction(function () use ($record, $request, $data, $final) {
             StudentCase::whereKey($record->id)
                 ->lockForUpdate()
@@ -133,10 +135,7 @@ class ThirdReviewController extends Controller
                         'modalidad' => 'evaluacion_cesfam_manual'
                     ],
                     'notas' => [],
-                    'rubrica_criterios' => (
-                        $record->assignment->rubric
-                        ?? $record->assignment->clinicalCase->rubric
-                    )?->criterios,
+                    'rubrica_criterios' => \App\Support\EvaluationRubricSnapshot::resolve($record),
                     'retroalimentacion' => $data['retroalimentacion'],
                     'nota' => $data['nota'] ?? null,
                     'porcentaje' => $data['porcentaje'] ?? null,

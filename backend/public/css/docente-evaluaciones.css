@@ -450,3 +450,45 @@
     #evaluaciones .eval-evidence-row .eval-record-grid {grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));}
     #evaluaciones .eval-evidence-row .eval-evidence {padding:10px;}
 }
+
+/* COR-QA-003: contain evaluation evidence width */
+#evaluaciones .eval-criteria-table {
+    width: 100%;
+    min-width: 880px;
+    table-layout: fixed;
+}
+#evaluaciones .eval-criteria-table > thead > tr > th:first-child { width: 52px; }
+#evaluaciones .eval-criteria-table > thead > tr > th:nth-child(3) { width: 125px; }
+#evaluaciones .eval-criteria-table > thead > tr > th:nth-child(4) { width: 300px; }
+#evaluaciones .eval-criteria-table > tbody > tr.eval-evidence-row > td {
+    min-width: 0;
+    max-width: 0;
+}
+#evaluaciones .eval-evidence-row .eval-evidence,
+#evaluaciones .eval-evidence-section,
+#evaluaciones .eval-evidence .clinical-readable,
+#evaluaciones .eval-evidence .clinical-group {
+    box-sizing: border-box;
+    min-width: 0;
+    max-width: 100%;
+}
+#evaluaciones .eval-evidence .clinical-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr));
+    min-width: 0;
+    max-width: 100%;
+}
+#evaluaciones .eval-evidence .clinical-table-scroll {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+}
+#evaluaciones .eval-evidence .clinical-table {
+    width: max-content;
+    min-width: 100%;
+    max-width: none;
+    table-layout: auto;
+}
+#evaluaciones .eval-criteria-table .clinical-table td:last-child { min-width: 90px; }

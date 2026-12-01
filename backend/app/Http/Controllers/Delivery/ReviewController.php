@@ -82,6 +82,7 @@ class ReviewController extends Controller
                     'nivel' => $r->assignment->nivel,
                     'codigo' => $case->codigo,
                     'caso' => $case->titulo,
+                    'esiCaso' => $case->esi,
                     'servicio' => str_contains(mb_strtolower($case->servicio ?? ''), 'cesfam')
                         ? 'cesfam'
                         : 'urgencias',
@@ -100,7 +101,7 @@ class ReviewController extends Controller
                         'porcentaje',
                         'nota'
                     ]),
-                    'pauta' => ($r->assignment->rubric ?? $case->rubric)?->criterios,
+                    'pauta' => ($r->assignment->rubric ?? $case->rubric)?->criterios ?? \App\Support\ClinicalRubricPdf::defaultCriteria($r->assignment->nivel),
                     'evaluacionSugerida' => EvaluationAssistance::suggestions($r),
                 ];
             })
@@ -108,6 +109,38 @@ class ReviewController extends Controller
     }
 
     /** Entrega los datos íntegros de una ficha autorizada. */
+    public function downloadExamFile(Request $request, StudentCase $record, string $filename)
+    {
+        $record = $this->own($request, $record);
+        abort_unless(preg_match('/\A[A-Za-z0-9]{40}\.(?:jpg|jpeg|png|pdf)\z/i', $filename) === 1, 404);
+        $path = "clinical-exams/{$record->id}/{$filename}";
+        $associated = false;
+        foreach ($record->sections->where('clave', 'examenes') as $section) {
+            $exams = json_decode($section->payload ?? '', true);
+            if (!is_array($exams) || !array_is_list($exams)) continue;
+            foreach ($exams as $exam) {
+                if (!is_array($exam) || !is_array($exam['materiales'] ?? null)) continue;
+                foreach ($exam['materiales'] as $material) {
+                    if (is_array($material) && ($material['archivoPath'] ?? null) === $path) {
+                        $associated = true;
+                        break 3;
+                    }
+                }
+            }
+        }
+        abort_unless($associated, 404);
+        $disk = \Storage::disk('local');
+        abort_unless($disk->exists($path), 404);
+        $response = response()->file($disk->path($path), [
+            'X-Content-Type-Options' => 'nosniff',
+            'Content-Disposition' => 'inline',
+        ]);
+        $response->setPrivate();
+        $response->headers->addCacheControlDirective('no-store');
+        $response->setMaxAge(0);
+        return $response;
+    }
+
     public function show(Request $request, StudentCase $record)
     {
         $record = $this->own($request, $record);
@@ -146,6 +179,7 @@ class ReviewController extends Controller
                 'finalizar' => 'sometimes|boolean',
             ]);
 
+            \App\Support\ManualEvaluationValidation::validate($data);
             $final = (bool) ($data['finalizar'] ?? false);
 
             $evaluation = DB::transaction(function () use ($record, $request, $data, $final) {
@@ -165,10 +199,7 @@ class ReviewController extends Controller
                         'docente_id' => $request->user()->id,
                         'criterios' => ['modalidad' => 'evaluacion_cesfam_manual'],
                         'notas' => [],
-                        'rubrica_criterios' => (
-                            $record->assignment->rubric ??
-                            $record->assignment->clinicalCase->rubric
-                        )?->criterios,
+                        'rubrica_criterios' => \App\Support\EvaluationRubricSnapshot::resolve($record),
                         'retroalimentacion' => $data['retroalimentacion'],
                         'nota' => $data['nota'] ?? null,
                         'porcentaje' => $data['porcentaje'] ?? null,
@@ -235,10 +266,7 @@ class ReviewController extends Controller
                 [
                     'docente_id' => $request->user()->id,
                     'criterios' => $answers,
-                    'rubrica_criterios' => (
-                        $record->assignment->rubric ??
-                        $record->assignment->clinicalCase->rubric
-                    )?->criterios,
+                    'rubrica_criterios' => \App\Support\EvaluationRubricSnapshot::resolve($record),
                     'notas' => array_values(
                         $data['notas'] ?? array_fill(0, 9, '')
                     ),

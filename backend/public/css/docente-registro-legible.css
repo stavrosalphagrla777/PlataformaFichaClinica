@@ -14,3 +14,11 @@
 .clinical-table th{background:#e4f0fa!important;color:#193d58!important;font-weight:750}
 .clinical-table td{background:#fff;color:#203447}
 @media(max-width:640px){.clinical-grid{grid-template-columns:1fr}.clinical-group{padding:10px}}
+
+/* COR-QA-003: readable clinical tables and attachment links. */
+.clinical-table-scroll{max-width:100%;min-width:0;overflow-x:auto}
+.clinical-table{table-layout:auto;width:max-content;min-width:100%;max-width:none}
+.clinical-table th,.clinical-table td{min-width:90px;max-width:280px;white-space:normal;overflow-wrap:break-word;word-break:normal}
+.clinical-table th{min-width:125px}
+.clinical-attachment-link{align-self:flex-start;display:inline-block;padding:8px 12px;border:1px solid #174d77;border-radius:6px;color:#174d77;background:#fff;font-weight:700;text-decoration:underline}
+.clinical-attachment-link:focus-visible{outline:2px solid #174d77;outline-offset:3px}

@@ -89,8 +89,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         return el;
     };
 
-    function renderStructured(raw) {
-        return window.FichaRecordView.render(raw);
+    function renderStructured(raw, recordId) {
+        return window.FichaRecordView.render(raw, '', recordId);
     }
 
     function cell(tr, value) {
@@ -260,7 +260,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             content.hidden = index !== 0;
 
             if (saved) {
-                content.append(renderStructured(saved));
+                content.append(renderStructured(saved, f.id));
             } else {
                 content.append(make('p', 'review-muted', 'No se ha guardado esta sección.'));
             }

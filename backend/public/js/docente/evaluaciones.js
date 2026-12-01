@@ -45,7 +45,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     const evidenceSections = [
         ['admision'],
-        ['triage'],
+        ['triage', 'signos-vitales'],
         ['abcde'],
         ['anamnesis', 'examen-fisico'],
         ['procedimientos'],
@@ -119,8 +119,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         return el;
     };
 
-    function readableRecord(raw) {
-        return window.FichaRecordView.render(raw);
+    function readableRecord(raw, section, recordId) {
+        return window.FichaRecordView.render(raw, section, recordId);
     }
 
     const SECTION_LABELS = {
@@ -129,7 +129,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         'examen-fisico-3ro': 'Examen físico',
         'citaciones-3ro': 'Citaciones y controles',
         admision: 'Admisión',
-        triage: 'Triage',
+        triage: 'Triage', 'signos-vitales': 'Signos vitales (registro independiente)',
         abcde: 'Evaluación ABCDE',
         anamnesis: 'Anamnesis',
         'examen-fisico': 'Examen físico',
@@ -140,14 +140,42 @@ document.addEventListener('DOMContentLoaded', async () => {
         destino: 'Destino y cierre'
     };
 
+    function renderEsiComparison(reference, raw) {
+        let triage = raw;
+        if (typeof raw === 'string') {
+            try { triage = JSON.parse(raw); } catch { triage = null; }
+        }
+        const student = triage?.esi;
+        const normalize = value => {
+            if (typeof value !== 'string' && typeof value !== 'number') return null;
+            const match = String(value).trim().match(/^(?:ESI\s*)?([1-5])$/i);
+            return match ? Number(match[1]) : null;
+        };
+        const display = value => value == null || String(value).trim() === ''
+            ? 'Sin registrar' : (typeof value === 'string' || typeof value === 'number' ? String(value) : 'Valor invalido');
+        const a = normalize(reference), b = normalize(student);
+        const box = make('section', 'eval-evidence-section');
+        box.append(make('h4', '', 'Comparaci\u00f3n ESI'));
+        box.append(make('p', '', 'ESI del caso (referencia actual): ' + display(reference)));
+        box.append(make('p', '', 'ESI del estudiante: ' + display(student)));
+        const message = b === null ? 'ESI del estudiante ausente o inv\u00e1lido.'
+            : a === null ? 'Sin ESI de referencia v\u00e1lido.'
+            : a === b ? 'Coincidencia de nivel ESI.' : 'Diferencia de nivel ESI.';
+        box.append(make('p', '', message + ' Requiere revisi\u00f3n docente de pertinencia.'));
+        return box;
+    }
+
     function renderEvidence(sections, keys) {
         const details = make('div', 'eval-evidence');
         details.hidden = true;
 
         keys.forEach(key => {
+            if (key === 'triage' && active?.nivel === '4.º medio') {
+                details.append(renderEsiComparison(active.esiCaso, sections?.[key]));
+            }
             const group = make('section', 'eval-evidence-section');
             group.append(make('h4', '', SECTION_LABELS[key] || fieldName(key)));
-            group.append(readableRecord(sections?.[key]));
+            group.append(readableRecord(sections?.[key], key, active?.id));
             details.append(group);
         });
 
