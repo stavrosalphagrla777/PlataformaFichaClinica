@@ -11,8 +11,8 @@ use App\Http\Controllers\Api\UserManagementController;
 
 // --- RUTAS PÚBLICAS ---
 Route::post('/auth/login', [AuthController::class, 'login'])->middleware('throttle:10,1');
-Route::post('/auth/forgot-password', [\App\Http\Controllers\Api\PasswordResetController::class, 'forgotPassword']);
-Route::post('/auth/reset-password', [\App\Http\Controllers\Api\PasswordResetController::class, 'resetPassword']);
+Route::post('/auth/forgot-password', [\App\Http\Controllers\Api\PasswordResetController::class, 'forgotPassword'])->middleware('throttle:5,1');
+Route::post('/auth/reset-password', [\App\Http\Controllers\Api\PasswordResetController::class, 'resetPassword'])->middleware('throttle:5,1');
 
 // --- RUTAS PROTEGIDAS (Usan el middleware personalizado auth.token de Alexis) ---
 Route::middleware('auth.token')->group(function () {

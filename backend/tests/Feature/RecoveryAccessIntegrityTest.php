@@ -1,0 +1,31 @@
+<?php
+namespace Tests\Feature;
+use App\Models\User;
+use Database\Seeders\RoleSeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Auth\Notifications\ResetPassword;
+use Illuminate\Support\Facades\{Auth,DB,Hash,Notification,Password};
+use Tests\TestCase;
+class RecoveryAccessIntegrityTest extends TestCase {
+ use RefreshDatabase;
+ protected function setUp(): void { parent::setUp(); $this->seed(RoleSeeder::class); }
+ private function account(string $role='docente'): User { $u=User::factory()->create(['username'=>'qa_d_'.\Illuminate\Support\Str::random(12),'activo'=>true]); $u->assignRole($role); return $u; }
+ private function payload(User $u, ?string $token=null, string $password='NuevaClave2026'): array { return ['email'=>$u->email,'token'=>$token ?? Password::createToken($u),'password'=>$password,'password_confirmation'=>$password]; }
+ public function test_d01_web_known(): void { Notification::fake(); $u=$this->account(); $this->post('/recuperar',['email'=>$u->email])->assertRedirect('/confirmacion'); Notification::assertSentTo($u,ResetPassword::class); }
+ public function test_d02_web_unknown(): void { Notification::fake(); $this->post('/recuperar',['email'=>'missing@example.org'])->assertRedirect('/confirmacion'); Notification::assertNothingSent(); }
+ public function test_d03_api_same_response(): void { Notification::fake(); $u=$this->account(); $a=$this->postJson('/api/auth/forgot-password',['email'=>$u->email])->assertOk(); $b=$this->postJson('/api/auth/forgot-password',['email'=>'missing@example.org'])->assertOk(); $this->assertSame($a->json(),$b->json()); }
+ public function test_d04_web_valid(): void { $u=$this->account(); $this->post('/restablecer',$this->payload($u))->assertRedirect('/login')->assertSessionHasNoErrors(); $this->assertTrue(Hash::check('NuevaClave2026',$u->fresh()->password)); }
+ public function test_d05_expired(): void { $u=$this->account(); $p=$this->payload($u); $old=$u->password; $this->travel(61)->minutes(); $this->postJson('/restablecer',$p)->assertUnprocessable()->assertJsonValidationErrors('email'); $this->assertSame($old,$u->fresh()->password); }
+ public function test_d06_reuse(): void { $u=$this->account(); $p=$this->payload($u); $this->post('/restablecer',$p)->assertRedirect('/login'); $p['password']=$p['password_confirmation']='OtraClave2026'; $this->postJson('/restablecer',$p)->assertUnprocessable()->assertJsonValidationErrors('email'); $this->assertTrue(Hash::check('NuevaClave2026',$u->fresh()->password)); }
+ public function test_d07_wrong_email(): void { $u=$this->account(); $v=$this->account(); $p=$this->payload($u); $p['email']=$v->email; $this->postJson('/restablecer',$p)->assertUnprocessable()->assertJsonValidationErrors('email'); $this->assertSame($v->password,$v->fresh()->password); }
+ public function test_d08_confirmation(): void { $u=$this->account(); $p=$this->payload($u); $p['password_confirmation']='different'; $this->postJson('/restablecer',$p)->assertUnprocessable()->assertJsonValidationErrors('password'); }
+ private function productionMode(): void { $this->app->instance('env','production'); $this->withoutMiddleware(\Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class); }
+ public function test_d09_web_production(): void { $u=$this->account(); $p=$this->payload($u,null,'Ab123456'); $this->productionMode(); $this->postJson('/restablecer',$p)->assertUnprocessable()->assertJsonValidationErrors('password'); }
+ public function test_d10_api_production(): void { $u=$this->account(); $p=$this->payload($u,null,'Ab123456'); $this->productionMode(); $this->postJson('/api/auth/reset-password',$p)->assertUnprocessable()->assertJsonValidationErrors('password'); }
+ public function test_d11_web_tokens(): void { $u=$this->account(); $v=$this->account(); $u->createToken('old'); $v->createToken('other'); $this->post('/restablecer',$this->payload($u))->assertRedirect('/login'); $this->assertSame(0,$u->tokens()->count()); $this->assertSame(1,$v->tokens()->count()); }
+ public function test_d12_old_session(): void { config(['session.driver'=>'database','session.connection'=>'sqlite']); $u=$this->account('administrador'); $this->post('/login',['login'=>$u->email,'password'=>'password'])->assertRedirect('/admin/dashboard'); $id=session()->getId(); $this->assertDatabaseHas('sessions',['id'=>$id,'user_id'=>$u->id]); Auth::forgetGuards(); session()->flush(); session()->setId(\Illuminate\Support\Str::random(40)); $this->post('/restablecer',$this->payload($u))->assertRedirect('/login');  $this->assertDatabaseMissing('sessions',['id'=>$id]); Auth::forgetGuards(); session()->flush(); $this->withCookie(config('session.cookie'),$id)->get('/admin/dashboard')->assertRedirect(route('login')); }
+ public function test_d13_web_role_tokens(): void { $a=$this->account('administrador'); $u=$this->account(); $u->createToken('old'); $this->actingAs($a)->put('/admin/usuarios/'.$u->id,['name'=>$u->name,'username'=>$u->username,'email'=>$u->email,'rol'=>'estudiante','nivel_educativo'=>'3_medio','curso'=>'3.º Medio D','activo'=>true])->assertRedirect('/admin/usuarios')->assertSessionHasNoErrors(); $this->assertTrue($u->fresh()->hasRole('estudiante')); $this->assertSame(0,$u->tokens()->count()); }
+ public function test_d14_api_role_tokens(): void { $a=$this->account('administrador'); $u=$this->account(); $u->createToken('old'); $this->withToken($a->createToken('admin')->plainTextToken)->patchJson('/api/admin/users/'.$u->id.'/rol-nivel',['rol'=>'estudiante','nivel_educativo'=>'3_medio','curso'=>'3.º Medio D'])->assertOk(); $this->assertTrue($u->fresh()->hasRole('estudiante')); $this->assertSame(0,$u->tokens()->count()); }
+ public function test_d15_web_throttle(): void { Notification::fake(); for($i=0;$i<5;$i++) $this->post('/recuperar',['email'=>'missing'.$i.'@example.org'])->assertRedirect('/confirmacion'); $this->post('/recuperar',['email'=>'missing6@example.org'])->assertStatus(429); }
+ public function test_d16_api_throttle(): void { Notification::fake(); for($i=0;$i<5;$i++) $this->postJson('/api/auth/forgot-password',['email'=>'missing'.$i.'@example.org'])->assertOk(); $this->postJson('/api/auth/forgot-password',['email'=>'missing6@example.org'])->assertStatus(429); }
+}

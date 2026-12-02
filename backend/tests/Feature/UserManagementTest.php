@@ -49,8 +49,8 @@ class UserManagementTest extends TestCase
             'email' => 'ana@liceo.cl',
             'password' => 'Clave1234',
             'rol' => 'estudiante',
-            'nivel_educativo' => '4medio',
-            'curso' => '4° B',
+            'nivel_educativo' => '4_medio',
+            'curso' => '4.º Medio C',
         ]);
 
         // Diagnóstico temporal: muestra el motivo del rechazo.
@@ -60,12 +60,12 @@ class UserManagementTest extends TestCase
 
         $response->assertCreated()
             ->assertJsonPath('data.rol', 'estudiante')
-            ->assertJsonPath('data.nivel_educativo', '4medio')
+            ->assertJsonPath('data.nivel_educativo', '4_medio')
             ->assertJsonPath('data.activo', true);
 
         $this->assertDatabaseHas('users', [
             'email' => 'ana@liceo.cl',
-            'curso' => '4° B',
+            'curso' => '4.º Medio C',
         ]);
     }
 
@@ -216,11 +216,11 @@ class UserManagementTest extends TestCase
 
         $this->patchJson("/api/admin/users/{$user->id}/rol-nivel", [
             'rol' => 'estudiante',
-            'nivel_educativo' => '3medio',
-            'curso' => '3° B',
+            'nivel_educativo' => '3_medio',
+            'curso' => '3.º Medio D',
         ])->assertOk()
             ->assertJsonPath('data.rol', 'estudiante')
-            ->assertJsonPath('data.nivel_educativo', '3medio');
+            ->assertJsonPath('data.nivel_educativo', '3_medio');
 
         $this->assertTrue($user->fresh()->hasRole('estudiante'));
         $this->assertFalse($user->fresh()->hasRole('docente'));

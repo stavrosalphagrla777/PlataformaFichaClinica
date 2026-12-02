@@ -37,7 +37,7 @@ class PasswordRecoveryController extends Controller
         $data = $request->validate([
             'token' => 'required|string',
             'email' => 'required|email|max:255',
-            'password' => 'required|string|min:8|confirmed',
+            'password' => 'required|string|confirmed|min:' . (app()->environment('production') ? 12 : 8),
         ]);
         $status = Password::reset($data, function ($user, $password) {
             $user->forceFill([
@@ -45,6 +45,10 @@ class PasswordRecoveryController extends Controller
                 'remember_token' => Str::random(60),
             ])->save();
             $user->tokens()->delete();
+            if (config('session.driver') === 'database') {
+                \Illuminate\Support\Facades\DB::connection(config('session.connection'))
+                    ->table(config('session.table', 'sessions'))->where('user_id', $user->id)->delete();
+            }
             event(new PasswordReset($user));
         });
         if ($status !== Password::PASSWORD_RESET) {

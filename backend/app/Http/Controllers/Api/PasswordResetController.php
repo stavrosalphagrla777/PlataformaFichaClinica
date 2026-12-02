@@ -33,7 +33,7 @@ class PasswordResetController extends Controller
         $request->validate([
             'token' => 'required',
             'email' => 'required|email',
-            'password' => 'required|min:8|confirmed',
+            'password' => 'required|string|confirmed|min:' . (app()->environment('production') ? 12 : 8),
         ]);
 
         $status = Password::reset(
@@ -47,6 +47,10 @@ class PasswordResetController extends Controller
 
                 // Borrar todos los tokens del usuario al cambiar la contraseña
                 $user->tokens()->delete();
+                if (config('session.driver') === 'database') {
+                    \Illuminate\Support\Facades\DB::connection(config('session.connection'))
+                        ->table(config('session.table', 'sessions'))->where('user_id', $user->id)->delete();
+                }
 
                 event(new PasswordReset($user));
             }

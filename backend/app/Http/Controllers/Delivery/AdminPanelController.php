@@ -282,10 +282,11 @@ class AdminPanelController extends Controller
         }
 
         DB::transaction(function () use ($data, $role, $user, $request) {
+            $roleChanged = !$user->hasRole($role) || $user->getRoleNames()->count() !== 1;
             $user->update($data);
             $user->syncRoles([$role]);
 
-            if (!$user->activo) {
+            if (!$user->activo || $roleChanged) {
                 $user->tokens()->delete();
             }
 
@@ -681,6 +682,19 @@ class AdminPanelController extends Controller
                     throw ValidationException::withMessages([
                         'archivo' => "Fila $line: curso no autorizado para el nivel.",
                     ]);
+                }
+
+                foreach ($rows as $previous) {
+                    if (mb_strtolower($previous['correo']) === mb_strtolower($row['correo'])) {
+                        throw ValidationException::withMessages([
+                            'archivo' => "Fila $line: correo duplicado dentro del CSV.",
+                        ]);
+                    }
+                    if (mb_strtolower($previous['usuario']) === mb_strtolower($row['usuario'])) {
+                        throw ValidationException::withMessages([
+                            'archivo' => "Fila $line: usuario duplicado dentro del CSV.",
+                        ]);
+                    }
                 }
 
                 $rows[] = $row;

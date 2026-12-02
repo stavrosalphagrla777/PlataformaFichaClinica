@@ -4,6 +4,8 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Support\CourseAccess;
+use Illuminate\Validation\ValidationException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 
@@ -32,7 +34,7 @@ class UserManagementController extends Controller
             $query->where(function($q) use ($search) {
                 $q->where('name', 'like', "%{$search}%")
                   ->orWhere('email', 'like', "%{$search}%")
-                  ->orWhere('rut', 'like', "%{$search}%");
+                  ->orWhere('username', 'like', "%{$search}%");
             });
         }
 
@@ -51,17 +53,30 @@ class UserManagementController extends Controller
         return response()->json(['data' => $users]);
     }
 
+    private function validateAcademicCourse(Request $request): void
+    {
+        if ($request->rol !== 'estudiante') {
+            return;
+        }
+        $level = $request->nivel_educativo === '3_medio' ? '3.º medio' : '4.º medio';
+        if (!CourseAccess::validCourse($request->curso, $level)) {
+            throw ValidationException::withMessages(['curso' => 'El curso no corresponde al nivel educativo.']);
+        }
+    }
+
     /** Crea cuenta y asigna permisos desde la API. */
     public function store(Request $request)
     {
         $request->validate([
             'name' => 'required|string',
             'email' => 'required|email|unique:users',
-            'password' => 'required|min:6',
-            'rol' => 'required|exists:roles,name',
-            'nivel_educativo' => 'required_if:rol,estudiante',
-            'curso' => 'required_if:rol,estudiante',
+            "password" => "required|string|min:" . (app()->environment("production") ? 12 : 8),
+            'rol' => 'required|in:administrador,docente,estudiante|exists:roles,name',
+            'nivel_educativo' => 'exclude_unless:rol,estudiante|required|in:3_medio,4_medio',
+            'curso' => 'exclude_unless:rol,estudiante|required|string|max:50',
         ]);
+
+        $this->validateAcademicCourse($request);
 
         $user = User::create([
             'name' => $request->name,
@@ -158,20 +173,28 @@ class UserManagementController extends Controller
     public function asignarRolNivel(Request $request, User $user)
     {
         $request->validate([
-            'rol' => 'required|exists:roles,name',
-            'nivel_educativo' => 'required_if:rol,estudiante',
-            'curso' => 'required_if:rol,estudiante',
+            'rol' => 'required|in:administrador,docente,estudiante|exists:roles,name',
+            'nivel_educativo' => 'exclude_unless:rol,estudiante|required|in:3_medio,4_medio',
+            'curso' => 'exclude_unless:rol,estudiante|required|string|max:50',
         ]);
 
         if ($request->user()->id === $user->id && $request->rol !== 'administrador') {
             return response()->json(['message' => 'No puedes quitarte tu propio rol de administrador.'], 422);
         }
 
-        $user->syncRoles([$request->rol]);
-        $user->update([
-            'nivel_educativo' => $request->rol === 'estudiante' ? $request->nivel_educativo : null,
-            'curso' => $request->rol === 'estudiante' ? $request->curso : null,
-        ]);
+        $this->validateAcademicCourse($request);
+
+        \Illuminate\Support\Facades\DB::transaction(function () use ($user, $request) {
+            $roleChanged = !$user->hasRole($request->rol) || $user->getRoleNames()->count() !== 1;
+            $user->syncRoles([$request->rol]);
+            $user->update([
+                'nivel_educativo' => $request->rol === 'estudiante' ? $request->nivel_educativo : null,
+                'curso' => $request->rol === 'estudiante' ? $request->curso : null,
+            ]);
+            if ($roleChanged) {
+                $user->tokens()->delete();
+            }
+        });
 
         $user->refresh();
 

@@ -27,6 +27,12 @@ class AuthenticateWithToken
             ], 401);
         }
 
+        $expiration = config('sanctum.expiration');
+        if (($accessToken->expires_at && $accessToken->expires_at->isPast()) ||
+            ($expiration && $accessToken->created_at->lte(now()->subMinutes((int) $expiration)))) {
+            return response()->json(['message' => 'Token expirado'], 401);
+        }
+
         $user = $accessToken->tokenable;
 
         if (
