@@ -138,6 +138,7 @@ Route::middleware(['auth', 'role:docente|administrador'])
         Route::post('/asignaciones', [TeacherController::class, 'assignmentStore'])->name('assignments.store');
         Route::get('/asignaciones', [TeacherController::class, 'assignments'])->name('asignaciones');
         Route::get('/asignaciones/datos', [TeacherController::class, 'assignmentIndex'])->name('assignments.index');
+        Route::put('/asignaciones/{assignment}', [TeacherController::class, 'assignmentUpdate'])->name('assignments.update');
         Route::delete('/asignaciones/{assignment}', [TeacherController::class, 'assignmentDestroy'])->name('assignments.destroy');
 
         // Revisión y evaluación

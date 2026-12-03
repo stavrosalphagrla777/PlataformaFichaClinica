@@ -44,7 +44,6 @@
                                 <option value="">Todos</option>
                                 <option>3.º medio</option>
                                 <option>4.º medio</option>
-                                <option>Ambos niveles</option>
                             </select></div>
                         <div class="form-field"><label for="tipo">Tipo de actividad</label><select id="tipo">
                                 <option value="">Todos</option>

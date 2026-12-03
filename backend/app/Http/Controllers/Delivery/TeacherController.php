@@ -229,6 +229,17 @@ class TeacherController extends Controller
 
         $data['docente_id'] = $request->user()->id;
 
+        // INC047: coherencia entre nivel educativo y servicio clinico.
+        $expectedService = $data['nivel'] === '3.º medio'
+            ? 'Atención primaria (CESFAM)'
+            : 'Servicio de urgencias';
+
+        if ($data['servicio'] !== $expectedService) {
+            throw ValidationException::withMessages([
+                'servicio' => 'El servicio clínico no corresponde al nivel educativo seleccionado.',
+            ]);
+        }
+
         // Primero se reserva un ID autoincremental. Después se construye el código legible.
         // El código temporal es único incluso bajo solicitudes concurrentes.
         $case = DB::transaction(function () use ($data, $request) {
