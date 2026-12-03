@@ -77,6 +77,26 @@ class StudentCaseController extends Controller
     }
 
     /** Presenta resumen del caso y evaluación publicada al estudiante autorizado. */
+    public function showRecord(Request $request, string $id)
+    {
+        $record = StudentCase::with('evaluation', 'sections', 'assignment.clinicalCase')
+            ->where('estudiante_id', $request->user()->id)
+            ->whereKey($id)->firstOrFail();
+        $assignment = $record->assignment;
+        $third = $assignment->nivel === '3.º medio';
+        abort_unless($third ? ThirdYear::isThirdYear($request->user()) : FourthYear::isFourthYear($request->user()), 403);
+        abort_unless(FourthYear::matchesCourse($request->user()->curso, $assignment->curso), 403);
+        return view($third ? 'estudiante.detalle-caso-tercero' : 'estudiante.detalle-caso-integrado', [
+            'case' => $assignment->clinicalCase,
+            'assignment' => $assignment,
+            'record' => $record,
+            'status' => FourthYear::status($record, $assignment),
+            'canStart' => false,
+            'editable' => false,
+            'sections' => $third ? ThirdYear::SECTIONS : FourthYear::SECTIONS,
+        ]);
+    }
+
     public function show(Request $request, string $id)
     {
         $third = ThirdYear::isThirdYear($request->user());

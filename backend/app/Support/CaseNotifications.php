@@ -23,7 +23,15 @@ final class CaseNotifications {
     }
     public static function submitted(StudentCase $record): void {
         $record->loadMissing('assignment.clinicalCase','estudiante');
-        $users=User::whereIn('id',array_unique(array_merge([$record->assignment->docente_id,$record->assignment->clinicalCase->docente_id],User::role('administrador')->pluck('id')->all())))->get();
+        $users = User::where('activo', true)
+            ->where(function ($query) use ($record) {
+                $query->role('administrador')->orWhere(function ($teachers) use ($record) {
+                    $teachers->role('docente')->whereIn('id', [
+                        $record->assignment->docente_id,
+                        $record->assignment->clinicalCase->docente_id,
+                    ]);
+                });
+            })->get();
         foreach($users as $user) $user->notify(new ClinicalAlert(
             'Ficha entregada para revisión',
             $record->estudiante->name.' entregó el caso '.$record->assignment->clinicalCase->codigo.'.',
@@ -35,7 +43,7 @@ final class CaseNotifications {
         $record->estudiante->notify(new ClinicalAlert(
             'Ficha evaluada',
             'Tu ficha del caso '.$record->assignment->clinicalCase->codigo.' ya tiene una evaluación disponible.',
-            route('preview.estudiante.caso',['id'=>$record->assignment->clinicalCase->codigo])
+            route('estudiante.ficha',['id'=>$record->id])
         ));
     }
 }

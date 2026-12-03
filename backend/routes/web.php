@@ -37,7 +37,7 @@ Route::middleware(['auth', 'role:estudiante'])->group(function () {
     Route::get('/estudiante/mis-casos', [StudentCaseController::class, 'index'])->name('estudiante.mis-casos');
     Route::get('/estudiante/casos', [StudentCaseController::class, 'index'])->name('preview.estudiante.casos');
     Route::get('/estudiante/caso/{id}', [StudentCaseController::class, 'show'])->name('preview.estudiante.caso');
-    Route::get('/estudiante/ficha/{id}', [StudentCaseController::class, 'show'])->name('estudiante.ficha');
+    Route::get('/estudiante/ficha/{id}', [StudentCaseController::class, 'showRecord'])->whereNumber('id')->name('estudiante.ficha');
     Route::get('/estudiante/ficha/{id}/admision', fn (string $id) => redirect()->route('preview.estudiante.admision', ['caso' => $id]))->name('estudiante.admision');
     Route::get('/estudiante/ficha/{id}/triage', fn (string $id) => redirect()->route('preview.estudiante.triage', ['caso' => $id]))->name('estudiante.triage');
 });

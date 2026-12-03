@@ -17,7 +17,7 @@ class NotificationController extends Controller {
         // El aviso jamás puede provocar una redirección externa, incluso si es antiguo.
         $parts=parse_url($link);
         $path=$parts['path'] ?? '';
-        if (!is_string($path) || !str_starts_with($path,'/') || str_starts_with($path,'//')) {
+        if (!is_string($path) || !str_starts_with($path,'/') || str_starts_with($path,'//') || str_contains($path, chr(92)) || preg_match('/[\x00-\x20\x7f]/', $path)) {
             return redirect()->route('notifications.index');
         }
         $query=isset($parts['query']) ? '?'.$parts['query'] : '';
