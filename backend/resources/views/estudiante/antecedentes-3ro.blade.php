@@ -35,20 +35,20 @@
                 <div class="nav-title">Atención clínica · 3.º medio</div>
 
                 <a class="nav-link active ces-active"
-                    href="{{ route('preview.estudiante.3ro.antecedentes-3ro', ['caso' => $casoId]) }}">
+                    href="{{ route('preview.estudiante.3ro.antecedentes-3ro', array_filter(['caso' => $casoId, 'ficha' => $thirdYearContext['record_id'] ?? null])) }}">
                     Antecedentes
                 </a>
 
                 <a class="nav-link"
-                    href="{{ route('preview.estudiante.3ro.signos-vitales-3ro', ['caso' => $casoId]) }}">
+                    href="{{ route('preview.estudiante.3ro.signos-vitales-3ro', array_filter(['caso' => $casoId, 'ficha' => $thirdYearContext['record_id'] ?? null])) }}">
                     Signos vitales y antropometría
                 </a>
 
-                <a class="nav-link" href="{{ route('preview.estudiante.3ro.examen-fisico-3ro', ['caso' => $casoId]) }}">
+                <a class="nav-link" href="{{ route('preview.estudiante.3ro.examen-fisico-3ro', array_filter(['caso' => $casoId, 'ficha' => $thirdYearContext['record_id'] ?? null])) }}">
                     Examen físico
                 </a>
 
-                <a class="nav-link" href="{{ route('preview.estudiante.3ro.citaciones-3ro', ['caso' => $casoId]) }}">
+                <a class="nav-link" href="{{ route('preview.estudiante.3ro.citaciones-3ro', array_filter(['caso' => $casoId, 'ficha' => $thirdYearContext['record_id'] ?? null])) }}">
                     Citaciones y próximos controles
                 </a>
 
@@ -98,7 +98,7 @@
                         </p>
                     </div>
 
-                    <a class="btn btn-secondary" href="{{ route('preview.estudiante.caso', ['id' => $casoId]) }}">
+                    <a class="btn btn-secondary" href="{{ isset($thirdYearContext['record_id']) ? url('/estudiante/ficha/' . $thirdYearContext['record_id']) : route('preview.estudiante.caso', ['id' => $casoId]) }}">
                         ← Volver al caso
                     </a>
                 </div>
@@ -117,24 +117,24 @@
 
                 <nav class="tabs ces-tabs" aria-label="Etapas de ficha clínica">
 
-                    <a href="{{ route('preview.estudiante.caso', ['id' => $casoId]) }}">
+                    <a href="{{ isset($thirdYearContext['record_id']) ? url('/estudiante/ficha/' . $thirdYearContext['record_id']) : route('preview.estudiante.caso', ['id' => $casoId]) }}">
                         Resumen
                     </a>
 
                     <a class="selected" aria-current="page"
-                        href="{{ route('preview.estudiante.3ro.antecedentes-3ro', ['caso' => $casoId]) }}">
+                        href="{{ route('preview.estudiante.3ro.antecedentes-3ro', array_filter(['caso' => $casoId, 'ficha' => $thirdYearContext['record_id'] ?? null])) }}">
                         Antecedentes
                     </a>
 
-                    <a href="{{ route('preview.estudiante.3ro.signos-vitales-3ro', ['caso' => $casoId]) }}">
+                    <a href="{{ route('preview.estudiante.3ro.signos-vitales-3ro', array_filter(['caso' => $casoId, 'ficha' => $thirdYearContext['record_id'] ?? null])) }}">
                         Signos vitales y antropometría
                     </a>
 
-                    <a href="{{ route('preview.estudiante.3ro.examen-fisico-3ro', ['caso' => $casoId]) }}">
+                    <a href="{{ route('preview.estudiante.3ro.examen-fisico-3ro', array_filter(['caso' => $casoId, 'ficha' => $thirdYearContext['record_id'] ?? null])) }}">
                         Examen físico
                     </a>
 
-                    <a href="{{ route('preview.estudiante.3ro.citaciones-3ro', ['caso' => $casoId]) }}">
+                    <a href="{{ route('preview.estudiante.3ro.citaciones-3ro', array_filter(['caso' => $casoId, 'ficha' => $thirdYearContext['record_id'] ?? null])) }}">
                         Citaciones y próximos controles
                     </a>
                 </nav>

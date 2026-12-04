@@ -1,11 +1,15 @@
 /* COR-QA-001: control de edición de fichas CESFAM. */
+function cesStorageKey(code, section) {
+  const ctx = window.fichaThirdYear;
+  return ctx ? `ficha-tp-3ro:${ctx.student_id}:${ctx.assignment_id}:${code}:${section}` : `ficha-tp-3ro:${code}:${section}`;
+}
 function cesCanEdit() {
   const ctx = window.fichaThirdYear;
 
   // Conserva el funcionamiento del modo demostración.
   if (!ctx) return true;
 
-  if (ctx.editable !== true) return false;
+  if (ctx.editable !== true || !ctx.student_id || !ctx.assignment_id) return false;
 
   if (window.FichaEditability) {
     return window.FichaEditability.isEditable();
@@ -42,7 +46,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const form = document.querySelector('[data-ces-form]');
   if (!form) return;
 
-  const key = `ficha-tp-3ro:${form.dataset.caso}:${form.dataset.cesForm}`;
+  const key = cesStorageKey(form.dataset.caso, form.dataset.cesForm);
 
   // Recuperación de borradores.
   try {
@@ -506,7 +510,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if (!form) return;
 
   const storageKey =
-    `ficha-tp-3ro:${form.dataset.caso}:antecedentes-3ro:tablas`;
+    cesStorageKey(form.dataset.caso, "antecedentes-3ro") + ":tablas";
 
   const definitions = {
 
@@ -574,7 +578,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if (!localStorage.getItem(storageKey)) {
     try {
       const oldKey =
-        `ficha-tp-3ro:${form.dataset.caso}:antecedentes-3ro:tablas`;
+        cesStorageKey(form.dataset.caso, "antecedentes-3ro") + ":tablas";
 
       const oldSaved = JSON.parse(
         localStorage.getItem(oldKey) || '{}'

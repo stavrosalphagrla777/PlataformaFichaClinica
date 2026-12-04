@@ -7,8 +7,9 @@
   const ctx = window.fichaThirdYear;
 
   if (!ctx?.codigo || !ctx.section) return;
+  if (!ctx.student_id || !ctx.assignment_id) { ctx.editable = false; return; }
 
-  const key = `ficha-tp-3ro:${ctx.codigo}:${ctx.section}`;
+  const key = `ficha-tp-3ro:${ctx.student_id}:${ctx.assignment_id}:${ctx.codigo}:${ctx.section}`;
   const tableKey = key + ':tablas';
 
   try {
@@ -496,6 +497,8 @@
             headers: {
               'Accept': 'application/json',
               'Content-Type': 'application/json',
+              'X-Ficha-Student-Id': String(ctx.student_id),
+              'X-Ficha-Assignment-Id': String(ctx.assignment_id),
 
               'X-CSRF-TOKEN': document.querySelector(
                 'meta[name="csrf-token"]'
@@ -521,7 +524,7 @@
          * Laravel rechazó la modificación
          * porque la ficha está cerrada.
          */
-        if (response.status === 423) {
+        if (response.status === 423 || response.status === 409) {
           lockForm('closed');
 
           throw new Error(
@@ -575,6 +578,8 @@
 
               headers: {
                 'Accept': 'application/json',
+                'X-Ficha-Student-Id': String(ctx.student_id),
+                'X-Ficha-Assignment-Id': String(ctx.assignment_id),
 
                 'X-CSRF-TOKEN': document.querySelector(
                   'meta[name="csrf-token"]'
@@ -591,7 +596,7 @@
             .json()
             .catch(() => ({}));
 
-          if (entregado.status === 423) {
+          if (entregado.status === 423 || entregado.status === 409) {
             lockForm('closed');
 
             throw new Error(
