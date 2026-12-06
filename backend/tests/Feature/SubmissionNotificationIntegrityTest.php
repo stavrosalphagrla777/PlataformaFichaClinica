@@ -25,7 +25,7 @@ class SubmissionNotificationIntegrityTest extends TestCase {
    $this->putJson($base.'/secciones/antecedentes-3ro',['form'=>['motivo_consulta'=>'QA','observaciones'=>'QA','tiene_patologias'=>'no_informado','tiene_alergias'=>'no_informado','tiene_medicamentos'=>'no_informado'],'tables'=>['patologias'=>[],'alergias'=>[],'medicamentos'=>[]]])->assertOk();
    $this->putJson($base.'/secciones/citaciones-3ro',['form'=>['fecha_hora'=>now()->addDays(7)->format('Y-m-d\TH:i'),'tipo_control'=>'Control QA','periodicidad'=>'Cada 6 meses','estado_citacion'=>'pendiente','indicaciones'=>'QA','educacion_paciente'=>'QA','educacion_confirmada'=>false],'tables'=>[]])->assertOk();
   }else{
-   $this->putJson($base.'/secciones/destino',['storage_key'=>FourthYear::storageKey('destino',$a->clinicalCase->codigo),'storage_type'=>FourthYear::SECTIONS['destino'][2],'payload'=>json_encode(['destino'=>'Alta','justificacion'=>'QA'])])->assertOk();
+   $this->putJson($base.'/secciones/destino',['storage_key'=>FourthYear::storageKey('destino',$a->clinicalCase->codigo),'storage_type'=>FourthYear::SECTIONS['destino'][2],'payload'=>json_encode(['destino' => 'Alta', 'diagnostico' => 'Diagnostico QA', 'resumen' => 'Resumen QA','justificacion'=>'QA'])])->assertOk();
   }
   return $a->studentCases()->where('estudiante_id',$s->id)->firstOrFail();
  }

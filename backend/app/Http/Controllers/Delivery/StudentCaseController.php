@@ -255,6 +255,11 @@ class StudentCaseController extends Controller
                 abort(422, 'El registro debe estar codificado como JSON válido.');
             }
 
+            // QA-06 INC-072: validar la estructura de admision.
+            if ($section === 'admision') {
+                abort_unless(is_object(json_decode($data['payload'])), 422, 'El registro de admision debe ser un objeto JSON.');
+            }
+
             // COR-QA-002 INC-008, INC-009 e INC-010:
             // Validar propiedad, existencia, URL y unicidad de los adjuntos.
             if ($section === 'examenes') {
@@ -361,8 +366,19 @@ class StudentCaseController extends Controller
             }
 
             // Verifica que el IMC coincida con el peso y la talla registrados.
-            if ($section === 'signos-vitales' && is_array($decoded)) {
+            if ($section === 'signos-vitales') {
+                // QA-06 INC-073: impedir la evasion de la validacion del IMC.
+                $measurements = json_decode($data['payload']);
+                abort_unless(is_array($measurements), 422, 'Los signos vitales deben ser una lista de mediciones.');
+                foreach ($measurements as $measurement) {
+                    abort_unless(is_object($measurement), 422, 'La medicion de signos vitales no es valida.');
+                }
                 foreach ($decoded as $measure) {
+                    foreach (['pas'=>[1,300], 'pad'=>[1,200], 'fc'=>[20,250], 'fr'=>[5,60], 'spo2'=>[50,100], 'temp'=>[30,43], 'hgt'=>[20,600], 'glasgow'=>[3,15], 'peso'=>[1,350], 'talla'=>[30,250], 'imc'=>[1,100]] as $field => [$min,$max]) {
+                        $value = $measure[$field] ?? null;
+                        abort_if($value !== null && (!is_numeric($value) || $value < $min || $value > $max), 422, 'Valor fuera de rango: '.$field);
+                    }
+                    abort_if(isset($measure['pas'], $measure['pad']) && $measure['pas'] <= $measure['pad'], 422, 'Presion arterial no valida.');
                     if (! is_array($measure)) {
                         continue;
                     }
@@ -438,6 +454,18 @@ class StudentCaseController extends Controller
                     'Guarda primero la sección final Destino y cierre.'
                 );
             }
+
+            // QA-06 INC-074: validar destino antes de cerrar la ficha.
+            $destination = $locked->sections()->where('clave', 'destino')->firstOrFail();
+            $destinationData = json_decode($destination->payload, true);
+            abort_unless(is_array($destinationData), 422, 'Destino no valido.');
+            foreach (['diagnostico'=>3000, 'resumen'=>4000] as $field => $max) {
+                $value = $destinationData[$field] ?? null;
+                abort_unless(is_string($value) && trim($value) !== '' && mb_strlen($value) <= $max, 422, 'Completa el campo '.$field.' antes de entregar.');
+            }
+            abort_unless(in_array($destinationData['destino'] ?? null, ['Alta', "Observaci\u{00F3}n", "Hospitalizaci\u{00F3}n", "Pabell\u{00F3}n", "Derivaci\u{00F3}n", 'UCI', 'Fallecimiento'], true), 422, 'Selecciona un destino valido.');
+            $observations = $destinationData['observaciones'] ?? '';
+            abort_unless(is_string($observations) && mb_strlen($observations) <= 3000, 422, 'Observaciones no validas.');
 
             $locked->update([
                 'estado' => 'Entregada',

@@ -88,7 +88,7 @@ class ActivityAuditTest extends TestCase
         $this->actingAs($student)->putJson('/4to/casos/'.$case->codigo.'/secciones/destino', [
             'storage_key' => FourthYear::storageKey('destino', $case->codigo),
             'storage_type' => FourthYear::SECTIONS['destino'][2],
-            'payload' => json_encode(['destino' => 'Alta', 'justificacion' => 'Simulación']),
+            'payload' => json_encode(['destino' => 'Alta', 'diagnostico' => 'Diagnostico QA', 'resumen' => 'Resumen QA', 'justificacion' => 'Simulación']),
         ])->assertOk();
         $this->actingAs($student)->postJson('/4to/casos/'.$case->codigo.'/entregar')->assertOk();
         $this->assertDatabaseHas('audit_events', [

@@ -139,7 +139,7 @@ class FourthYearDeliveryTest extends TestCase
             ),
             'storage_type' => 'session',
             'payload' => json_encode([
-                'destino' => 'Alta médica',
+                'destino' => 'Alta', 'diagnostico' => 'Diagnostico QA', 'resumen' => 'Resumen QA',
             ]),
         ];
 

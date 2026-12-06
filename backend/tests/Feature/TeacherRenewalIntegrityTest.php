@@ -47,7 +47,7 @@ class TeacherRenewalIntegrityTest extends TestCase
         $this->actingAs($s)->putJson('/4to/casos/'.$c->codigo.'/secciones/destino',[
             'storage_key'=>\App\Support\FourthYear::storageKey('destino',$c->codigo),
             'storage_type'=>\App\Support\FourthYear::SECTIONS['destino'][2],
-            'payload'=>json_encode(['destino'=>'Alta','justificacion'=>'Simulación QA'])
+            'payload'=>json_encode(['destino' => 'Alta', 'diagnostico' => 'Diagnostico QA', 'resumen' => 'Resumen QA','justificacion'=>'Simulación QA'])
         ])->assertOk();
         $this->postJson('/4to/casos/'.$c->codigo.'/entregar')->assertOk();
         $r=$a->studentCases()->firstOrFail();
