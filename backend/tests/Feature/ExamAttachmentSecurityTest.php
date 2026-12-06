@@ -268,7 +268,15 @@ class ExamAttachmentSecurityTest extends TestCase
     public function test_integrity_storage_failure_returns_controlled_error(): void
     {
         $this->assignment(); $s = $this->student();
+        $real = Storage::disk('local');
         $disk = \Mockery::mock(\Illuminate\Filesystem\FilesystemAdapter::class);
+        // QA-06 INC-070: comprobar existencia en el disco simulado.
+        $disk->shouldReceive('exists')
+            ->twice()
+            ->andReturnUsing(function ($path) use ($real) {
+                return $real->exists($path);
+            });
+
         $disk->shouldReceive('putFileAs')->once()->andReturn(false);
         Storage::shouldReceive('disk')->with('local')->andReturn($disk);
         $this->upload($s)->assertStatus(503)->assertJsonStructure(['message']);
@@ -403,7 +411,15 @@ class ExamAttachmentSecurityTest extends TestCase
     public function test_concurrency_storage_exception_returns_controlled_error(): void
     {
         $this->assignment(); $s = $this->student();
+        $real = Storage::disk('local');
         $disk = \Mockery::mock(\Illuminate\Filesystem\FilesystemAdapter::class);
+        // QA-06 INC-070: comprobar existencia en el disco simulado.
+        $disk->shouldReceive('exists')
+            ->twice()
+            ->andReturnUsing(function ($path) use ($real) {
+                return $real->exists($path);
+            });
+
         $disk->shouldReceive('putFileAs')->once()->andThrow(\League\Flysystem\UnableToWriteFile::atLocation('qa.pdf', 'Simulated write failure'));
         Storage::shouldReceive('disk')->with('local')->andReturn($disk);
         $this->upload($s)->assertStatus(503)->assertJsonStructure(['message']);
@@ -543,4 +559,642 @@ class ExamAttachmentSecurityTest extends TestCase
         $this->assertStringContainsString('private', $response->headers->get('Cache-Control'));
         $this->assertStringContainsString('no-store', $response->headers->get('Cache-Control'));
     }
+
+
+    // QA-06 INC-070: integridad de la ficha durante la carga de adjuntos.
+
+    public function test_a08_7_missing_upload_does_not_create_record(): void
+    {
+        $a = $this->assignment();
+        $s = $this->student();
+
+        $this->actingAs($s)
+            ->postJson('/4to/casos/CAS-ADJ-QA/secciones/examenes/upload', [])
+            ->assertUnprocessable();
+
+        $this->assertDatabaseMissing('student_cases', [
+            'case_assignment_id' => $a->id,
+            'estudiante_id' => $s->id,
+        ]);
+
+        $this->assertDatabaseCount('case_sections', 0);
+        $this->assertSame([], Storage::disk('local')->allFiles());
+    }
+
+    public function test_a08_8_invalid_upload_format_does_not_create_record(): void
+    {
+        $a = $this->assignment();
+        $s = $this->student();
+
+        $file = UploadedFile::fake()->create(
+            'archivo.txt',
+            1,
+            'text/plain'
+        );
+
+        $this->upload($s, file: $file)
+            ->assertUnprocessable();
+
+        $this->assertDatabaseMissing('student_cases', [
+            'case_assignment_id' => $a->id,
+            'estudiante_id' => $s->id,
+        ]);
+
+        $this->assertDatabaseCount('case_sections', 0);
+        $this->assertSame([], Storage::disk('local')->allFiles());
+    }
+
+    public function test_a08_9_oversized_upload_does_not_create_record(): void
+    {
+        $a = $this->assignment();
+        $s = $this->student();
+
+        $file = UploadedFile::fake()->create(
+            'grande.pdf',
+            10241,
+            'application/pdf'
+        );
+
+        $this->upload($s, file: $file)
+            ->assertUnprocessable();
+
+        $this->assertDatabaseMissing('student_cases', [
+            'case_assignment_id' => $a->id,
+            'estudiante_id' => $s->id,
+        ]);
+
+        $this->assertDatabaseCount('case_sections', 0);
+        $this->assertSame([], Storage::disk('local')->allFiles());
+    }
+
+    public function test_a08_10_storage_failure_does_not_create_record(): void
+    {
+        $a = $this->assignment();
+        $s = $this->student();
+
+        $real = Storage::disk('local');
+
+        $disk = \Mockery::mock(
+            \Illuminate\Filesystem\FilesystemAdapter::class
+        );
+
+        // QA-06 INC-070: comprobar existencia en el disco simulado.
+        $disk->shouldReceive('exists')
+            ->twice()
+            ->andReturnUsing(function ($path) use ($real) {
+                return $real->exists($path);
+            });
+
+        $disk->shouldReceive('putFileAs')
+            ->once()
+            ->andReturn(false);
+
+        Storage::shouldReceive('disk')
+            ->with('local')
+            ->andReturn($disk);
+
+        $this->upload($s)
+            ->assertStatus(503)
+            ->assertJsonStructure(['message']);
+
+        $this->assertDatabaseMissing('student_cases', [
+            'case_assignment_id' => $a->id,
+            'estudiante_id' => $s->id,
+        ]);
+
+        $this->assertDatabaseCount('case_sections', 0);
+        $this->assertSame([], $real->allFiles());
+    }
+
+    public function test_a08_11_valid_first_upload_creates_record_and_file(): void
+    {
+        $a = $this->assignment();
+        $s = $this->student();
+
+        $this->assertDatabaseCount('student_cases', 0);
+
+        $response = $this->upload($s)
+            ->assertOk()
+            ->assertJsonStructure([
+                'message',
+                'path',
+                'url',
+                'name',
+                'mime',
+                'size',
+            ]);
+
+        $record = StudentCase::where(
+            'case_assignment_id',
+            $a->id
+        )->where(
+            'estudiante_id',
+            $s->id
+        )->firstOrFail();
+
+        $this->assertSame('En desarrollo', $record->estado);
+        $this->assertNotNull($record->started_at);
+        $this->assertNull($record->submitted_at);
+
+        $this->assertDatabaseCount('student_cases', 1);
+
+        $path = $response->json('path');
+
+        $this->assertStringStartsWith(
+            "clinical-exams/{$record->id}/",
+            $path
+        );
+
+        Storage::disk('local')->assertExists($path);
+
+        $this->assertCount(
+            1,
+            Storage::disk('local')->allFiles()
+        );
+
+        // La carga no debe crear una seccion antes de guardar su referencia.
+        $this->assertDatabaseCount('case_sections', 0);
+
+        $this->saveReference(
+            $s,
+            $path,
+            $response->json('url')
+        )->assertOk();
+
+        $this->assertDatabaseHas('case_sections', [
+            'student_case_id' => $record->id,
+            'clave' => 'examenes',
+        ]);
+
+        $this->assertDatabaseCount('case_sections', 1);
+    }
+
+    public function test_a08_12_invalid_upload_preserves_existing_record(): void
+    {
+        $a = $this->assignment();
+        $s = $this->student();
+
+        $response = $this->upload($s)->assertOk();
+
+        $originalPath = $response->json('path');
+
+        $this->saveReference(
+            $s,
+            $originalPath,
+            $response->json('url')
+        )->assertOk();
+
+        $record = StudentCase::where(
+            'case_assignment_id',
+            $a->id
+        )->where(
+            'estudiante_id',
+            $s->id
+        )->firstOrFail();
+
+        $originalStartedAt = $record->started_at->toIso8601String();
+
+        $originalSection = $record->sections()
+            ->where('clave', 'examenes')
+            ->firstOrFail();
+
+        $originalPayload = $originalSection->payload;
+
+        $originalFiles = Storage::disk('local')->allFiles();
+
+        $invalidFile = UploadedFile::fake()->create(
+            'archivo.txt',
+            1,
+            'text/plain'
+        );
+
+        $this->upload($s, file: $invalidFile)
+            ->assertUnprocessable();
+
+        $record->refresh();
+        $originalSection->refresh();
+
+        $this->assertSame(
+            $originalStartedAt,
+            $record->started_at->toIso8601String()
+        );
+
+        $this->assertSame('En desarrollo', $record->estado);
+        $this->assertNull($record->submitted_at);
+
+        $this->assertSame(
+            $originalPayload,
+            $originalSection->payload
+        );
+
+        $this->assertDatabaseCount('student_cases', 1);
+        $this->assertDatabaseCount('case_sections', 1);
+
+        Storage::disk('local')->assertExists($originalPath);
+
+        $this->assertSame(
+            $originalFiles,
+            Storage::disk('local')->allFiles()
+        );
+    }
+
+
+    public function test_a08_13_storage_exception_does_not_create_record(): void
+    {
+        $a = $this->assignment();
+        $s = $this->student();
+
+        $realDisk = Storage::disk('local');
+
+        $this->assertDatabaseCount('student_cases', 0);
+        $this->assertDatabaseCount('case_sections', 0);
+
+        $disk = \Mockery::mock(
+            \Illuminate\Filesystem\FilesystemAdapter::class
+        );
+
+        // QA-06 INC-070: comprobar existencia en el disco simulado.
+        $disk->shouldReceive('exists')
+            ->twice()
+            ->andReturnUsing(function ($path) use ($realDisk) {
+                return $realDisk->exists($path);
+            });
+
+        $disk->shouldReceive('putFileAs')
+            ->once()
+            ->andThrow(
+                \League\Flysystem\UnableToWriteFile::atLocation(
+                    'qa-a08-13.pdf',
+                    'Simulated storage exception during first upload'
+                )
+            );
+
+        Storage::shouldReceive('disk')
+            ->with('local')
+            ->andReturn($disk);
+
+        $this->upload($s)
+            ->assertStatus(503)
+            ->assertJsonStructure(['message']);
+
+        $this->assertDatabaseMissing('student_cases', [
+            'case_assignment_id' => $a->id,
+            'estudiante_id' => $s->id,
+        ]);
+
+        $this->assertDatabaseCount('student_cases', 0);
+        $this->assertDatabaseCount('case_sections', 0);
+
+        $this->assertSame(
+            [],
+            $realDisk->allFiles('clinical-exams')
+        );
+    }
+
+
+
+    public function test_a08_14_partial_upload_failure_cleans_file_and_record(): void
+    {
+        $a = $this->assignment();
+        $s = $this->student();
+
+        $realDisk = Storage::disk('local');
+        $partialPath = null;
+
+        $this->assertDatabaseCount('student_cases', 0);
+        $this->assertDatabaseCount('case_sections', 0);
+
+        $this->assertSame(
+            [],
+            $realDisk->allFiles('clinical-exams')
+        );
+
+        $disk = \Mockery::mock(
+            \Illuminate\Filesystem\FilesystemAdapter::class
+        );
+
+        $disk->shouldReceive('putFileAs')
+            ->once()
+            ->andReturnUsing(
+                function (
+                    $directory,
+                    $file,
+                    $filename,
+                    $options = []
+                ) use (
+                    $realDisk,
+                    &$partialPath
+                ) {
+                    $partialPath = rtrim($directory, '/')
+                        . '/'
+                        . $filename;
+
+                    $realDisk->put(
+                        $partialPath,
+                        'SIMULATED PARTIAL PDF CONTENT'
+                    );
+
+                    $realDisk->assertExists($partialPath);
+
+                    throw \League\Flysystem\UnableToWriteFile::atLocation(
+                        $partialPath,
+                        'Simulated failure after partial file write'
+                    );
+                }
+            );
+
+        $disk->shouldReceive('delete')
+            ->zeroOrMoreTimes()
+            ->andReturnUsing(
+                function ($path) use ($realDisk) {
+                    return $realDisk->delete($path);
+                }
+            );
+
+        $disk->shouldReceive('exists')
+            ->zeroOrMoreTimes()
+            ->andReturnUsing(
+                function ($path) use ($realDisk) {
+                    return $realDisk->exists($path);
+                }
+            );
+
+        Storage::shouldReceive('disk')
+            ->with('local')
+            ->andReturn($disk);
+
+        $this->upload($s)
+            ->assertStatus(503)
+            ->assertJsonStructure(['message']);
+
+        $this->assertNotNull(
+            $partialPath,
+            'The simulated partial write must have occurred.'
+        );
+
+        $this->assertDatabaseMissing('student_cases', [
+            'case_assignment_id' => $a->id,
+            'estudiante_id' => $s->id,
+        ]);
+
+        $this->assertDatabaseCount('student_cases', 0);
+        $this->assertDatabaseCount('case_sections', 0);
+
+        $realDisk->assertMissing($partialPath);
+
+        $this->assertSame(
+            [],
+            $realDisk->allFiles('clinical-exams')
+        );
+    }
+
+
+
+    public function test_a08_15_partial_upload_false_cleans_file_and_record(): void
+    {
+        $a = $this->assignment();
+        $s = $this->student();
+
+        $realDisk = Storage::disk('local');
+        $partialPath = null;
+
+        $this->assertDatabaseCount('student_cases', 0);
+        $this->assertDatabaseCount('case_sections', 0);
+
+        $this->assertSame(
+            [],
+            $realDisk->allFiles('clinical-exams')
+        );
+
+        $disk = \Mockery::mock(
+            \Illuminate\Filesystem\FilesystemAdapter::class
+        );
+
+        $disk->shouldReceive('exists')
+            ->twice()
+            ->andReturnUsing(function ($path) use ($realDisk) {
+                return $realDisk->exists($path);
+            });
+
+        $disk->shouldReceive('putFileAs')
+            ->once()
+            ->andReturnUsing(
+                function ($directory, $file, $filename, $options = [])
+                    use ($realDisk, &$partialPath) {
+
+                    $partialPath = rtrim($directory, '/') . '/' . $filename;
+
+                    $realDisk->put(
+                        $partialPath,
+                        'SIMULATED PARTIAL PDF CONTENT'
+                    );
+
+                    $realDisk->assertExists($partialPath);
+
+                    return false;
+                }
+            );
+
+        $disk->shouldReceive('delete')
+            ->once()
+            ->andReturnUsing(function ($path) use ($realDisk, &$partialPath) {
+                $this->assertSame($partialPath, $path);
+
+                return $realDisk->delete($path);
+            });
+
+        Storage::shouldReceive('disk')
+            ->with('local')
+            ->andReturn($disk);
+
+        $this->upload($s)
+            ->assertStatus(503)
+            ->assertJsonStructure(['message']);
+
+        $this->assertNotNull(
+            $partialPath,
+            'The simulated partial write must have occurred.'
+        );
+
+        $this->assertDatabaseMissing('student_cases', [
+            'case_assignment_id' => $a->id,
+            'estudiante_id' => $s->id,
+        ]);
+
+        $this->assertDatabaseCount('student_cases', 0);
+        $this->assertDatabaseCount('case_sections', 0);
+
+        $realDisk->assertMissing($partialPath);
+
+        $this->assertSame(
+            [],
+            $realDisk->allFiles('clinical-exams')
+        );
+    }
+
+
+
+    public function test_a08_16_existing_attachment_is_not_overwritten_or_deleted(): void
+    {
+        $a = $this->assignment();
+        $s = $this->student();
+
+        $realDisk = Storage::disk('local');
+
+        $existingPath = null;
+        $originalContent = 'ORIGINAL PROTECTED PDF CONTENT';
+
+        $this->assertDatabaseCount('student_cases', 0);
+        $this->assertDatabaseCount('case_sections', 0);
+
+        $this->assertSame(
+            [],
+            $realDisk->allFiles('clinical-exams')
+        );
+
+        $disk = \Mockery::mock(
+            \Illuminate\Filesystem\FilesystemAdapter::class
+        );
+
+        $disk->shouldReceive('exists')
+            ->once()
+            ->andReturnUsing(
+                function ($path) use (
+                    $realDisk,
+                    &$existingPath,
+                    $originalContent
+                ) {
+                    $existingPath = $path;
+
+                    $this->assertMatchesRegularExpression(
+                        '#^clinical-exams/[0-9]+/[a-zA-Z0-9]{40}\.pdf$#',
+                        $existingPath
+                    );
+
+                    $this->assertFalse(
+                        $realDisk->exists($existingPath)
+                    );
+
+                    $this->assertTrue(
+                        $realDisk->put(
+                            $existingPath,
+                            $originalContent
+                        )
+                    );
+
+                    return $realDisk->exists($existingPath);
+                }
+            );
+
+        $disk->shouldReceive('putFileAs')->never();
+        $disk->shouldReceive('delete')->never();
+
+        Storage::shouldReceive('disk')
+            ->with('local')
+            ->andReturn($disk);
+
+        $this->upload($s)
+            ->assertStatus(503)
+            ->assertJsonStructure(['message']);
+
+        $this->assertNotNull(
+            $existingPath,
+            'The simulated filename collision must have occurred.'
+        );
+
+        $this->assertDatabaseMissing('student_cases', [
+            'case_assignment_id' => $a->id,
+            'estudiante_id' => $s->id,
+        ]);
+
+        $this->assertDatabaseCount('student_cases', 0);
+        $this->assertDatabaseCount('case_sections', 0);
+
+        $realDisk->assertExists($existingPath);
+
+        $this->assertSame(
+            $originalContent,
+            $realDisk->get($existingPath)
+        );
+
+        $this->assertSame(
+            [$existingPath],
+            $realDisk->allFiles('clinical-exams')
+        );
+    }
+
+
+
+    public function test_a08_17_storage_exists_exception_does_not_create_record(): void
+    {
+        $a = $this->assignment();
+        $s = $this->student();
+
+        $realDisk = Storage::disk('local');
+
+        $checkedPath = null;
+
+        $this->assertDatabaseCount('student_cases', 0);
+        $this->assertDatabaseCount('case_sections', 0);
+
+        $this->assertSame(
+            [],
+            $realDisk->allFiles('clinical-exams')
+        );
+
+        $disk = \Mockery::mock(
+            \Illuminate\Filesystem\FilesystemAdapter::class
+        );
+
+        $disk->shouldReceive('exists')
+            ->once()
+            ->andReturnUsing(
+                function ($path) use (&$checkedPath) {
+                    $checkedPath = $path;
+
+                    $this->assertMatchesRegularExpression(
+                        '#^clinical-exams/[0-9]+/[a-zA-Z0-9]{40}\.pdf$#',
+                        $checkedPath
+                    );
+
+                    throw \League\Flysystem\UnableToCheckFileExistence::forLocation(
+                        $checkedPath
+                    );
+                }
+            );
+
+        $disk->shouldReceive('putFileAs')->never();
+        $disk->shouldReceive('delete')->never();
+
+        Storage::shouldReceive('disk')
+            ->with('local')
+            ->andReturn($disk);
+
+        $response = $this->upload($s);
+
+        $this->assertNotNull(
+            $checkedPath,
+            'The simulated storage existence check must have occurred.'
+        );
+
+        $this->assertDatabaseMissing('student_cases', [
+            'case_assignment_id' => $a->id,
+            'estudiante_id' => $s->id,
+        ]);
+
+        $this->assertDatabaseCount('student_cases', 0);
+        $this->assertDatabaseCount('case_sections', 0);
+
+        $this->assertSame(
+            [],
+            $realDisk->allFiles('clinical-exams')
+        );
+
+        $response
+            ->assertStatus(503)
+            ->assertJson([
+                'message' => 'No fue posible almacenar el archivo adjunto. Intente nuevamente.',
+            ]);
+    }
+
 }
