@@ -100,7 +100,6 @@ class ThirdReviewController extends Controller
         }
 
         if (
-            $final &&
             !in_array(
                 FourthYear::status($record, $record->assignment),
                 ['Entregada', 'Tiempo agotado'],
@@ -150,6 +149,7 @@ class ThirdReviewController extends Controller
                     $record,
                     $evaluation
                 );
+                \App\Support\CaseNotifications::evaluated($record);
             }
         });
 

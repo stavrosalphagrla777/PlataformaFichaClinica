@@ -1395,4 +1395,82 @@ class EvaluationIntegrityTest extends TestCase
         $this->assertStringContainsString('QA D12 Original', $pdf);
         $this->assertStringNotContainsString('QA D12 Modified', $pdf);
     }
+
+    public function test_qa08_a01_traditional_final_notifies_owner(): void
+    {
+        [$teacher, $student, , $record] = $this->scenario('3.º medio');
+        $this->manualRequest($teacher, $record, ['nota'=>4,'porcentaje'=>60,'finalizar'=>true], true)->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame(1, $student->notifications()->count());
+        $this->assertSame('/estudiante/ficha/'.$record->id, $student->notifications()->sole()->data['url']);
+    }
+
+    public function test_qa08_a02_traditional_draft_no_notification(): void
+    {
+        [$teacher, $student, , $record] = $this->scenario('3.º medio');
+        $this->manualRequest($teacher, $record, [], true)->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame('borrador', $record->fresh()->evaluation->estado);
+        $this->assertSame(0, $student->notifications()->count());
+    }
+
+    public function test_qa08_a03_traditional_duplicate_final(): void
+    {
+        [$teacher, $student, , $record] = $this->scenario('3.º medio');
+        $this->manualRequest($teacher, $record, ['nota'=>4,'porcentaje'=>60,'finalizar'=>true], true)->assertRedirect()->assertSessionHasNoErrors();
+        $original = $record->fresh()->evaluation->getAttributes();
+        $this->manualRequest($teacher, $record, ['nota'=>7,'porcentaje'=>100,'finalizar'=>true], true)->assertRedirect()->assertSessionHasErrors('error');
+        $this->assertSame($original, $record->fresh()->evaluation->getAttributes());
+        $this->assertSame(1, $student->notifications()->count());
+    }
+
+    public function test_qa08_a04_foreign_teacher_forbidden(): void
+    {
+        [, $student, , $record] = $this->scenario('3.º medio');
+        $foreign = $this->teacher();
+        $this->manualRequest($foreign, $record, [], true)->assertForbidden();
+        $this->evaluate($foreign, $record)->assertForbidden();
+        $this->assertDatabaseCount('case_evaluations', 0);
+        $this->assertSame(0, $student->notifications()->count());
+    }
+
+    public function test_qa08_a05_traditional_wrong_level(): void
+    {
+        [$teacher, , , $record] = $this->scenario();
+        $this->manualRequest($teacher, $record, [], true)->assertNotFound();
+        $this->assertDatabaseCount('case_evaluations', 0);
+    }
+
+    public function test_qa08_a06_traditional_active_draft_policy(): void
+    {
+        [$teacher, $student, , $record] = $this->scenario('3.º medio', ['submitted_at'=>null,'estado'=>'En desarrollo']);
+        $this->manualRequest($teacher, $record, [], true)->assertRedirect()->assertSessionHasErrors('error');
+        $this->assertDatabaseCount('case_evaluations', 0);
+        $this->assertSame(0, $student->notifications()->count());
+    }
+
+    public function test_qa08_b01_associative_criteria_rejected(): void
+    {
+        [$teacher, , , $record] = $this->scenario();
+        $answers = array_fill_keys(array_map(fn($i) => 'criterion_'.$i, range(1,9)), 'si');
+        $this->evaluate($teacher, $record, ['criterios'=>$answers])->assertUnprocessable()->assertJsonValidationErrors('criterios');
+        $this->assertDatabaseCount('case_evaluations', 0);
+    }
+
+    public function test_qa08_b02_discontinuous_criteria_rejected(): void
+    {
+        [$teacher, , , $record] = $this->scenario();
+        $answers = array_fill_keys(range(2,18,2), 'si');
+        $this->evaluate($teacher, $record, ['criterios'=>$answers])->assertUnprocessable()->assertJsonValidationErrors('criterios');
+        $this->assertDatabaseCount('case_evaluations', 0);
+    }
+
+    public function test_qa08_b03_associative_notes_preserve_draft(): void
+    {
+        [$teacher, , , $record] = $this->scenario();
+        $this->evaluate($teacher, $record)->assertOk();
+        $original = $record->fresh()->evaluation->getAttributes();
+        $notes = array_fill_keys(array_map(fn($i) => 'criterion_'.$i, range(1,9)), 'changed');
+        $this->evaluate($teacher, $record, ['notas'=>$notes,'retroalimentacion'=>'changed'])->assertUnprocessable()->assertJsonValidationErrors('notas');
+        $this->assertSame($original, $record->fresh()->evaluation->getAttributes());
+        $this->assertDatabaseCount('case_evaluations', 1);
+    }
 }

@@ -578,6 +578,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     async function saveThird(finalizar) {
         if (!active || active.nivel !== '3.º medio' || active.evaluacion?.estado === 'finalizada') return;
+        const target = active;
+        if (target.evaluationSaving) return;
 
         const feedback = $('evalThirdFeedback').value.trim();
 
@@ -603,9 +605,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             $(id).disabled = true;
         }
 
+        target.evaluationSaving = true;
         try {
             const response = await window.DocenteAPI.send(
-                `/docente/fichas/${encodeURIComponent(active.id)}/evaluacion`,
+                `/docente/fichas/${encodeURIComponent(target.id)}/evaluacion`,
                 'POST',
                 {
                     retroalimentacion: feedback,
@@ -615,22 +618,31 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
             );
 
-            active.evaluacion = response.data;
+            const confirmed = response?.data;
+            if (!confirmed || String(confirmed.student_case_id) !== String(target.id) || confirmed.estado !== (finalizar ? 'finalizada' : 'borrador')) {
+                throw new Error('No se pudo confirmar la evaluacion. Recarga la ficha antes de reintentar.');
+            }
+            target.evaluacion = confirmed;
             renderList();
-            openThird(active);
+            if (active !== target) return;
+            openThird(target);
 
             $('evalThirdMessage').textContent = response.message || 'Evaluación guardada.';
         } catch (error) {
+            if (active !== target) return;
             $('evalThirdMessage').textContent = error.message;
         } finally {
+            delete target.evaluationSaving;
             for (const id of ['evalThirdSave', 'evalThirdFinish']) {
-                $(id).disabled = false;
+                $(id).disabled = Boolean(active?.evaluationSaving);
             }
         }
     }
 
     async function save(finalizar) {
         if (!active || active.evaluacion?.estado === 'finalizada') return;
+        const target = active;
+        if (target.evaluationSaving) return;
 
         if (finalizar && score().pending) {
             $('evalMessage').textContent = 'Debes revisar los nueve criterios antes de finalizar.';
@@ -640,9 +652,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         const buttons = [$('evalSave'), $('evalFinish')];
         buttons.forEach(b => b.disabled = true);
 
+        target.evaluationSaving = true;
         try {
             const response = await window.DocenteAPI.send(
-                `/docente/fichas/${encodeURIComponent(active.id)}/evaluacion`,
+                `/docente/fichas/${encodeURIComponent(target.id)}/evaluacion`,
                 'POST',
                 {
                     criterios: answers,
@@ -652,18 +665,25 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
             );
 
-            active.evaluacion = response.data;
+            const confirmed = response?.data;
+            if (!confirmed || String(confirmed.student_case_id) !== String(target.id) || confirmed.estado !== (finalizar ? 'finalizada' : 'borrador')) {
+                throw new Error('No se pudo confirmar la evaluacion. Recarga la ficha antes de reintentar.');
+            }
+            target.evaluacion = confirmed;
             renderList();
+            if (active !== target) return;
 
             if (finalizar) {
-                open(active.id);
+                open(target.id);
             } else {
                 $('evalMessage').textContent = 'Borrador de evaluación guardado correctamente.';
             }
         } catch (error) {
+            if (active !== target) return;
             $('evalMessage').textContent = error.message;
         } finally {
-            buttons.forEach(b => b.disabled = false);
+            delete target.evaluationSaving;
+            buttons.forEach(b => b.disabled = Boolean(active?.evaluationSaving));
         }
     }
 

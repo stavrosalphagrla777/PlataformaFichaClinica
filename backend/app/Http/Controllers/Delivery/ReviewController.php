@@ -225,10 +225,10 @@ class ReviewController extends Controller
         }
 
         $data = $request->validate([
-            'criterios' => 'required|array|size:9',
+            'criterios' => 'required|array|list|size:9',
             'criterios.*' => ['required', Rule::in(['si', 'no', 'pendiente'])],
             'retroalimentacion' => 'nullable|string|max:10000',
-            'notas' => 'sometimes|array|size:9',
+            'notas' => 'sometimes|array|list|size:9',
             'notas.*' => 'nullable|string|max:1000',
             'finalizar' => 'sometimes|boolean',
         ]);
