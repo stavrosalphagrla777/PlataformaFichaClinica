@@ -1895,7 +1895,35 @@
             }
 
 
-            const persistir = () => sessionStorage.setItem(key, JSON.stringify(solicitudes));
+            let guardadoSolicitudEnCurso = false;
+            async function persistirConfirmado() {
+                const bridge = window.Ficha4toBridge;
+                if (!bridge || typeof bridge.flush !== 'function') throw new Error('Bridge unavailable');
+                sessionStorage.setItem(key, JSON.stringify(solicitudes));
+                await bridge.flush();
+            }
+            function operacionDisponible() {
+                if (guardadoSolicitudEnCurso || cargaMaterialEnCurso) return false;
+                if (cargaMaterialPendiente || window.Ficha4toBridge?.examSaveFailed) {
+                    aviso('Guardado no confirmado. Recarga la ficha y verifica el resultado antes de continuar.', 'error');
+                    return false;
+                }
+                return requireExamenesEditable();
+            }
+            async function guardarCambio(mutacion, mensaje, despues = () => {}) {
+                if (!operacionDisponible()) return;
+                guardadoSolicitudEnCurso = true;
+                try {
+                    mutacion();
+                    await persistirConfirmado();
+                    render();
+                    despues();
+                    aviso(mensaje);
+                } catch (error) {
+                    cargaMaterialPendiente = true;
+                    aviso('Guardado no confirmado. Conserva los datos y verifica el resultado antes de repetir.', 'error');
+                } finally { guardadoSolicitudEnCurso = false; }
+            }
             const texto = (tag, value) => {
                 const el = document.createElement(tag);
                 el.textContent = String(value ?? '');
@@ -2064,10 +2092,7 @@
                     borrar.addEventListener('click', () => abrirConfirmacion('Eliminar solicitud',
                         '¿Eliminar esta solicitud y todos sus materiales asociados? Esta acción no se puede deshacer.',
                         () => {
-                            solicitudes = solicitudes.filter(s => s.id !== sol.id);
-                            persistir();
-                            render();
-                            confirmarGuardado('Solicitud eliminada correctamente.');
+                            void guardarCambio(() => { solicitudes = solicitudes.filter(s => s.id !== sol.id); }, 'Solicitud eliminada correctamente.');
                         }));
                     celda.append(borrar);
                     detalle.append(celda);
@@ -2169,10 +2194,7 @@
                     abrirConfirmacion('Eliminar material',
                         '¿Eliminar este archivo asociado a la solicitud? Esta acción no se puede deshacer.',
                         () => {
-                            sol.materiales = sol.materiales.filter(m => m.id !== mat.id);
-                            persistir();
-                            render();
-                            confirmarGuardado('Material eliminado correctamente.');
+                            void guardarCambio(() => { sol.materiales = sol.materiales.filter(m => m.id !== mat.id); }, 'Material eliminado correctamente.');
                         });
                 });
                 info.append(eliminar);
@@ -2199,24 +2221,17 @@
                 const fecha = $('fechaSolicitud').value,
                     hora = $('horaSolicitud').value,
                     obs = $('observacionesSolicitud').value.trim();
-                elegidos.forEach(examen => solicitudes.push({
+                void guardarCambio(() => elegidos.forEach(examen => solicitudes.push({
                     id: crypto.randomUUID(),
                     examen,
                     fecha,
                     hora,
                     observaciones: obs,
                     materiales: []
-                }));
-                try {
-                    persistir();
-                    render();
+                })), `${elegidos.length} solicitud(es) guardada(s) correctamente. Los archivos son opcionales.`, () => {
                     $('solicitudForm').reset();
                     cargarFecha();
-                    confirmarGuardado(
-                        `${elegidos.length} solicitud(es) guardada(s) correctamente. Los archivos son opcionales.`);
-                } catch (err) {
-                    aviso('No fue posible guardar la solicitud.', 'error');
-                }
+                });
             });
             // Zona de carga: clic, teclado y arrastrar/soltar admiten el mismo archivo.
             // Evita que arrastrar un archivo fuera de la zona navegue a él.
@@ -2362,7 +2377,7 @@ let cargaMaterialPendiente = false;
         aviso('Recarga la ficha y verifica el guardado pendiente antes de continuar.', 'error');
         return;
     }
-    if (cargaMaterialEnCurso) return;
+    if (!operacionDisponible()) return;
 
     cargaMaterialEnCurso = true;
     try {
@@ -2473,10 +2488,7 @@ let cargaMaterialPendiente = false;
     sol.materiales.push(mat);
 
     try {
-        const bridge = window.Ficha4toBridge;
-        if (!bridge || typeof bridge.flush !== 'function') throw new Error('Bridge unavailable');
-        persistir();
-        await bridge.flush();
+        await persistirConfirmado();
     } catch (err) {
         // Do not resubmit or delete a file when the server outcome is uncertain.
         cargaMaterialPendiente = true;
@@ -2502,7 +2514,7 @@ let cargaMaterialPendiente = false;
 
             $('cancelarMaterial').addEventListener('click', () => {
                 // COR-QA-001: impedir restablecer formularios cerrados.
-                if (!requireExamenesEditable()) return;
+                if (!operacionDisponible()) return;
 
                 $('materialForm').reset();
                 archivoArrastrado = null;

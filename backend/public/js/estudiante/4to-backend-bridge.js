@@ -61,6 +61,7 @@
             cfg.codigo + '-' + slug;
     let uiDraftVersion = 0;
     let pendingSaves = 0;
+    let examSaveFailed = false;
 
     // COR-QA-001: identificar controles de modificación.
     function isMutationControl(control) {
@@ -198,6 +199,7 @@
         if (message) statusTimer = setTimeout(dismissStatus, error ? 8000 : 4300);
     }
     function synchronize(value, requireConfirmation = false) {
+        const strictConfirmation = slug === 'examenes' || (requireConfirmation && slug === 'signos-vitales');
         const versionAtSave = uiDraftVersion;
         status('Guardando registro…');
         const url = '/4to/casos/' + encodeURIComponent(cfg.codigo) + '/secciones/' + encodeURIComponent(slug);
@@ -225,7 +227,10 @@
                 };
 
                 // OBS-SV-01: vincular el guardado con su contexto original.
-                if (requireConfirmation && slug === 'signos-vitales') {
+                if (strictConfirmation) {
+                    if (slug === 'examenes' && (!cfg.assignment_id || !cfg.student_id)) {
+                        throw new Error('Missing exam save context');
+                    }
                     headers['X-Ficha-Assignment-Id'] = String(cfg.assignment_id);
                     headers['X-Ficha-Student-Id'] = String(cfg.student_id);
                 }
@@ -233,7 +238,7 @@
                 const response = await fetch(url, {
                     method: 'PUT',
                     credentials: 'same-origin',
-                    keepalive: true,
+                    keepalive: slug !== 'examenes',
                     headers,
                     body: JSON.stringify({
                         storage_key: key,
@@ -269,8 +274,7 @@
                                         error.definitiveRejection =
                         response.status === 422 ||
                         (
-                            requireConfirmation &&
-                            slug === 'signos-vitales' &&
+                            strictConfirmation &&
                             response.status === 409 &&
                             (
                                 data?.message ===
@@ -283,7 +287,7 @@
                     throw error;
                 }
                 // OBS-SV-01: validar la confirmación efectiva del servidor.
-                if (requireConfirmation && slug === 'signos-vitales') {
+                if (strictConfirmation) {
                     if (
                         response.redirected ||
                         data?.message !== 'Registro guardado correctamente.' ||
@@ -303,6 +307,7 @@
                 }
 
                 hasServerCopy = true;
+                if (slug === 'examenes') examSaveFailed = false;
             // OBS-SV-01: eliminar únicamente un borrador identificado
             // cuya versión no haya cambiado durante el guardado.
             if (
@@ -326,12 +331,12 @@
         // Permitir nuevo intento después de un error, pero flush() conserva el error anterior.
         queue = work.catch(() => {});
         lastSave = work.catch(err => {
+            if (slug === 'examenes') examSaveFailed = true;
             console.error('Error de persistencia del caso:', err);
 
             // COR-QA-001 / OBS-SV-01: diferenciar resultados de guardado.
             if (
-                requireConfirmation &&
-                slug === 'signos-vitales' &&
+                strictConfirmation &&
                 err.definitiveRejection !== true
             ) {
                 status(
@@ -339,8 +344,7 @@
                     true
                 );
             } else if (
-                requireConfirmation &&
-                slug === 'signos-vitales' &&
+                strictConfirmation &&
                 err.httpStatus === 409
             ) {
                 status(
@@ -743,6 +747,7 @@
 
     window.Ficha4toBridge = {
         flush: () => lastSave,
+        get examSaveFailed() { return examSaveFailed; },
         get editable() {
             return isEditable();
         },
@@ -1151,7 +1156,7 @@
         // Evitar salir mientras un guardado real está pendiente: los datos deben
         // confirmarse en el servidor antes de abandonar esta sección.
         document.addEventListener('click', e => {
-            if (!pendingSaves || e.defaultPrevented || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+            if ((!pendingSaves && !examSaveFailed) || e.defaultPrevented || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
             const link = e.target.closest('a[href]');
             if (!link || link.target === '_blank') return;
             let url;

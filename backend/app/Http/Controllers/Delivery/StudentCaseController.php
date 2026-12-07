@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Delivery;
 
 use App\Http\Controllers\Controller;
 use App\Models\CaseSection;
+use App\Models\ExamAttachment;
 use App\Models\StudentCase;
 use App\Support\ActivityAudit;
 use App\Support\CaseNotifications;
@@ -274,6 +275,15 @@ class StudentCaseController extends Controller
                 FourthYear::requireEditable($record);
                 $previous = CaseSection::where('student_case_id', $record->id)->where('clave', 'examenes')->lockForUpdate()->first();
                 $historical = json_decode($previous?->payload ?? '[]', true);
+                // QA-07 INC-076: unique request identifiers.
+                $seenRequestIds = [];
+                foreach ($decoded as $item) {
+                    $id = is_array($item) ? ($item['id'] ?? null) : null;
+                    abort_unless(is_string($id) && trim($id) !== '' && mb_strlen($id) <= 160, 422, 'Identificador de solicitud no valido.');
+                    $key = 'request:'.$id;
+                    abort_if(isset($seenRequestIds[$key]), 422, 'Identificador de solicitud repetido.');
+                    $seenRequestIds[$key] = true;
+                }
                 $usedAttachmentPaths = [];
 
                 foreach ($decoded as $solicitudIndex => $solicitud) {
@@ -360,6 +370,14 @@ class StudentCaseController extends Controller
                         $contentHash = @hash_file('sha256', \Storage::disk('local')->path($path));
                         abort_unless(is_string($contentHash), 503, 'No fue posible verificar el archivo adjunto.');
                         $isHistorical = isset($historicalPaths[$path]);
+                        $attachment = ExamAttachment::where('path', $path)->lockForUpdate()->first();
+                        if ($attachment) {
+                            abort_unless((int) $attachment->student_case_id === (int) $record->id
+                                && hash_equals($attachment->sha256, $contentHash)
+                                && ($attachment->solicitud_id === null || $attachment->solicitud_id === $requestId),
+                                422, 'El adjunto no corresponde a esta solicitud.');
+                            $attachment->update(['solicitud_id' => $requestId, 'status' => 'associated']);
+                        }
                         abort_if(isset($usedContentHashes[$contentHash]) && (!$isHistorical || !$usedContentHashes[$contentHash]), 422, 'El contenido del archivo ya esta asociado a esta solicitud de examen.');
                         $usedContentHashes[$contentHash] = $isHistorical;
 
@@ -518,17 +536,6 @@ class StudentCaseController extends Controller
     ) {
         abort_unless($section === 'examenes', 404);
 
-        // QA-06 INC-070: proteger la primera carga de adjuntos.
-        $assignment = FourthYear::assignment(
-            $request->user(),
-            $code
-        );
-
-        $existingRecord = StudentCase::query()
-            ->where('case_assignment_id', $assignment->id)
-            ->where('estudiante_id', $request->user()->id)
-            ->first();
-
         $storedPath = null;
 
         $operation = function () use (
@@ -550,22 +557,51 @@ class StudentCaseController extends Controller
             ]);
 
             $file = $request->file('archivo');
-            // QA-07: reject already associated content before physical storage.
-            if ($request->has('solicitud_id')) {
-                $snapshot = CaseSection::where('student_case_id', $record->id)->where('clave', 'examenes')->first();
-                $requests = json_decode($snapshot?->payload ?? '[]', true);
-                $matches = array_values(array_filter((array) $requests, fn ($item) => ($item['id'] ?? null) === $request->input('solicitud_id')));
+            // QA-07 INC-077/078: lock the same parent as saveSection and submit.
+            $record = StudentCase::with('assignment.clinicalCase')->whereKey($record->id)->lockForUpdate()->firstOrFail();
+            FourthYear::requireEditable($record);
+            $context = $request->input('solicitud_id');
+            $incomingHash = @hash_file('sha256', $file->getRealPath());
+            abort_unless(is_string($incomingHash), 503, 'No fue posible verificar el archivo adjunto.');
+            $snapshot = CaseSection::where('student_case_id', $record->id)->where('clave', 'examenes')->lockForUpdate()->first();
+            $requests = json_decode($snapshot?->payload ?? '[]', true);
+            $matches = array_values(array_filter((array) $requests, fn ($item) => ($item['id'] ?? null) === $context));
+            if ($context !== null) {
                 abort_unless(count($matches) === 1, 422, 'La solicitud de examen no existe en esta ficha.');
-                $incomingHash = @hash_file('sha256', $file->getRealPath());
-                abort_unless(is_string($incomingHash), 503, 'No fue posible verificar el archivo adjunto.');
-                foreach ((array) ($matches[0]['materiales'] ?? []) as $material) {
+                $pending = ExamAttachment::where('student_case_id', $record->id)->where('solicitud_id', $context)
+                    ->where('sha256', $incomingHash)->where('status', 'pending')->lockForUpdate()->first();
+            }
+            foreach ($context === null ? (array) $requests : $matches as $item) {
+                foreach ((array) ($item['materiales'] ?? []) as $material) {
                     $oldPath = $material['archivoPath'] ?? null;
                     if ($oldPath === null) continue;
                     abort_unless(is_string($oldPath) && preg_match('~^clinical-exams/'.$record->id.'/[A-Za-z0-9]{40}\.(?:jpg|jpeg|png|pdf)$~iD', $oldPath), 422, 'El archivo no pertenece a esta ficha clinica.');
                     $oldHash = @hash_file('sha256', \Storage::disk('local')->path($oldPath));
                     abort_unless(is_string($oldHash), 503, 'No fue posible verificar el archivo adjunto.');
-                    abort_if($incomingHash === $oldHash, 422, 'El contenido del archivo ya esta asociado a esta solicitud de examen.');
+                    abort_if($incomingHash === $oldHash, 422, 'El contenido del archivo ya esta asociado.');
                 }
+            }
+            // QA-07 INC-079: recover a valid pending upload without writing again.
+            if (isset($pending)) {
+                $path = $pending->path;
+                abort_unless(is_string($path) && preg_match('~^clinical-exams/'.$record->id.'/[A-Za-z0-9]{40}\.(?:jpg|jpeg|png|pdf)$~iD', $path), 422, 'El adjunto no corresponde a esta ficha.');
+                $disk = \Storage::disk('local');
+                try {
+                    $existingHash = $disk->exists($path) ? @hash_file('sha256', $disk->path($path)) : false;
+                } catch (\League\Flysystem\FilesystemException $exception) {
+                    report($exception);
+                    abort(503, 'No fue posible verificar el archivo adjunto.');
+                }
+                abort_unless(is_string($existingHash) && hash_equals($incomingHash, $existingHash), 503, 'No fue posible verificar el archivo adjunto.');
+                FourthYear::requireEditable($record);
+                return response()->json([
+                    'message' => 'Archivo subido correctamente.',
+                    'path' => $path,
+                    'url' => route('delivery.student.file', ['code' => $code, 'filename' => basename($path)], false),
+                    'name' => $file->getClientOriginalName(),
+                    'mime' => $file->getMimeType(),
+                    'size' => $file->getSize(),
+                ]);
             }
             $filename = $file->hashName();
 
@@ -629,6 +665,14 @@ class StudentCaseController extends Controller
                 FourthYear::requireEditable($locked);
             });
 
+            ExamAttachment::create([
+                'student_case_id' => $record->id,
+                'solicitud_id' => $context,
+                'path' => $path,
+                'sha256' => $incomingHash,
+                'status' => 'pending',
+            ]);
+
             return response()->json([
                 'message' => 'Archivo subido correctamente.',
                 'path' => $path,
@@ -643,14 +687,6 @@ class StudentCaseController extends Controller
         };
 
         try {
-            // Si la ficha ya existe, conservar el flujo sin una
-            // transaccion externa durante la escritura del archivo.
-            if ($existingRecord !== null) {
-                return $operation();
-            }
-
-            // Si es la primera carga, revertir la creacion de la
-            // ficha cuando falle la validacion o el almacenamiento.
             return DB::transaction($operation);
         } catch (\Throwable $exception) {
             // El almacenamiento fisico no participa en el rollback.
