@@ -119,32 +119,40 @@ class ExamAttachmentSecurityTest extends TestCase
 
     public function test_other_student_cannot_download_attachment(): void
     {
+        config(['app.debug' => false]);
         $a = $this->assignment(); $owner = $this->student(); $other = $this->student();
         $this->record($other, $a);
         $response = $this->upload($owner)->assertOk();
-        $this->actingAs($other)->get($response->json('url'))->assertNotFound();
+        $denied = $this->actingAs($other)->get($response->json('url'))->assertNotFound();
+        $this->assertQa07PrivateDenial($denied, $response->json('path'));
     }
 
     public function test_attachment_cannot_be_downloaded_through_another_case(): void
     {
+        config(['app.debug' => false]);
         $this->assignment(); $b = $this->assignment('CAS-ADJ-OTRO'); $s = $this->student();
         $this->record($s, $b);
         $response = $this->upload($s)->assertOk();
-        $this->actingAs($s)->get('/4to/casos/CAS-ADJ-OTRO/archivos/'.basename($response->json('path')))->assertNotFound();
+        $denied = $this->actingAs($s)->get('/4to/casos/CAS-ADJ-OTRO/archivos/'.basename($response->json('path')))->assertNotFound();
+        $this->assertQa07PrivateDenial($denied, $response->json('path'));
     }
 
     public function test_guest_cannot_download_attachment(): void
     {
+        config(['app.debug' => false]);
         $this->assignment(); $s = $this->student();
         $response = $this->upload($s)->assertOk();
         $this->app['auth']->guard('web')->logout();
-        $this->getJson($response->json('url'))->assertUnauthorized();
+        $denied = $this->getJson($response->json('url'))->assertUnauthorized();
+        $this->assertQa07PrivateDenial($denied, $response->json('path'));
     }
 
     public function test_invalid_filename_is_rejected(): void
     {
+        config(['app.debug' => false]);
         $a = $this->assignment(); $s = $this->student(); $this->record($s, $a);
-        $this->actingAs($s)->get('/4to/casos/CAS-ADJ-QA/archivos/invalido.txt')->assertNotFound();
+        $denied = $this->actingAs($s)->get('/4to/casos/CAS-ADJ-QA/archivos/invalido.txt')->assertNotFound();
+        $this->assertQa07PrivateDenial($denied, null);
     }
 
     public function test_wrong_course_cannot_upload(): void
@@ -263,6 +271,167 @@ class ExamAttachmentSecurityTest extends TestCase
         $payload = [['id' => 'sol-1', 'materiales' => [['id' => 'mat-1', 'archivoPath' => null, 'archivoUrl' => null, 'descripcion' => 'Resultado ficticio']]]];
         $this->saveIntegrityPayload($s, $payload)->assertOk();
         $this->assertDatabaseHas('case_sections', ['student_case_id' => $r->id, 'clave' => 'examenes']);
+    }
+
+    // QA-07 INC-075: duplicate content within one exam request.
+    private function qa07Material(User $student, string $id, string $name, string $content): array
+    {
+        $file = UploadedFile::fake()->createWithContent($name, "%PDF-1.4\n% {$content}\n%%EOF\n");
+        $material = $this->integrityMaterial($this->upload($student, file: $file)->assertOk(), $id);
+        $material['archivoNombre'] = $name;
+        return $material;
+    }
+
+    public function test_qa07_inc075_a01_same_content_same_request_rejected(): void
+    {
+        $a = $this->assignment(); $s = $this->student(); $r = $this->record($s, $a);
+        $one = $this->qa07Material($s, 'm1', 'resultado.pdf', 'same');
+        $two = $this->qa07Material($s, 'm2', 'resultado.pdf', 'same');
+        $this->assertNotSame($one['archivoPath'], $two['archivoPath']);
+        $this->assertSame(Storage::disk('local')->get($one['archivoPath']), Storage::disk('local')->get($two['archivoPath']));
+        $this->saveIntegrityPayload($s, [['id'=>'s1','materiales'=>[$one,$two]]])->assertUnprocessable();
+        $this->assertDatabaseMissing('case_sections', ['student_case_id'=>$r->id,'clave'=>'examenes']);
+    }
+
+    public function test_qa07_inc075_a02_renamed_duplicate_rejected(): void
+    {
+        $this->assignment(); $s = $this->student();
+        $one = $this->qa07Material($s, 'm1', 'a.pdf', 'same');
+        $two = $this->qa07Material($s, 'm2', 'b.pdf', 'same');
+        $this->saveIntegrityPayload($s, [['id'=>'s1','materiales'=>[$one,$two]]])->assertUnprocessable();
+    }
+
+    public function test_qa07_inc075_a03_same_name_different_content_allowed(): void
+    {
+        $this->assignment(); $s = $this->student();
+        $one = $this->qa07Material($s, 'm1', 'a.pdf', 'first');
+        $two = $this->qa07Material($s, 'm2', 'a.pdf', 'second');
+        $this->assertNotSame(Storage::disk('local')->get($one['archivoPath']), Storage::disk('local')->get($two['archivoPath']));
+        $this->saveIntegrityPayload($s, [['id'=>'s1','materiales'=>[$one,$two]]])->assertOk();
+    }
+
+    public function test_qa07_inc075_a04_same_content_distinct_requests_allowed(): void
+    {
+        $this->assignment(); $s = $this->student();
+        $one = $this->qa07Material($s, 'm1', 'a.pdf', 'same');
+        $two = $this->qa07Material($s, 'm2', 'a.pdf', 'same');
+        $this->saveIntegrityPayload($s, [['id'=>'s1','materiales'=>[$one]],['id'=>'s2','materiales'=>[$two]]])->assertOk();
+    }
+
+    public function test_qa07_inc075_a05_rejection_preserves_original(): void
+    {
+        $a = $this->assignment(); $s = $this->student(); $r = $this->record($s, $a);
+        $one = $this->qa07Material($s, 'm1', 'a.pdf', 'same');
+        $this->saveIntegrityPayload($s, [['id'=>'s1','materiales'=>[$one]]])->assertOk();
+        $query = \Illuminate\Support\Facades\DB::table('case_sections')->where('student_case_id',$r->id)->where('clave','examenes');
+        $before = $query->value('payload');
+        $bytes = Storage::disk('local')->get($one['archivoPath']);
+        $two = $this->qa07Material($s, 'm2', 'a.pdf', 'same');
+        $this->saveIntegrityPayload($s, [['id'=>'s1','materiales'=>[$one,$two]]])->assertUnprocessable();
+        $this->assertSame($before, $query->value('payload'));
+        $this->assertSame($bytes, Storage::disk('local')->get($one['archivoPath']));
+    }
+
+    public function test_qa07_inc075_a06_result_without_file_allowed(): void
+    {
+        $this->assignment(); $s = $this->student();
+        $one = $this->qa07Material($s, 'm1', 'a.pdf', 'first');
+        $this->saveIntegrityPayload($s, [['id'=>'s1','materiales'=>[$one,['id'=>'m2','archivoPath'=>null,'archivoUrl'=>null]]]])->assertOk();
+    }
+
+    private function qa07ContextUpload(User $s, string $requestId, string $name, string $content)
+    {
+        return $this->actingAs($s)->post('/4to/casos/CAS-ADJ-QA/secciones/examenes/upload', [
+            'solicitud_id' => $requestId,
+            'archivo' => UploadedFile::fake()->createWithContent($name, "%PDF-1.4\n% {$content}\n%%EOF\n"),
+        ], ['Accept'=>'application/json']);
+    }
+
+    public function test_qa07_inc075_a07_duplicate_upload_creates_no_file(): void
+    {
+        $this->assignment(); $s = $this->student();
+        $one = $this->qa07Material($s, 'm1', 'a.pdf', 'same');
+        $this->saveIntegrityPayload($s, [['id'=>'s1','materiales'=>[$one]]])->assertOk();
+        $before = Storage::disk('local')->allFiles();
+        $this->qa07ContextUpload($s, 's1', 'a.pdf', 'same')->assertUnprocessable();
+        $this->assertSame($before, Storage::disk('local')->allFiles());
+    }
+
+    public function test_qa07_inc075_a08_renamed_upload_creates_no_file(): void
+    {
+        $this->assignment(); $s = $this->student();
+        $one = $this->qa07Material($s, 'm1', 'a.pdf', 'same');
+        $this->saveIntegrityPayload($s, [['id'=>'s1','materiales'=>[$one]]])->assertOk();
+        $before = Storage::disk('local')->allFiles();
+        $this->qa07ContextUpload($s, 's1', 'b.pdf', 'same')->assertUnprocessable();
+        $this->assertSame($before, Storage::disk('local')->allFiles());
+    }
+
+    public function test_qa07_inc075_a09_different_content_upload_allowed(): void
+    {
+        $this->assignment(); $s = $this->student();
+        $one = $this->qa07Material($s, 'm1', 'a.pdf', 'first');
+        $this->saveIntegrityPayload($s, [['id'=>'s1','materiales'=>[$one]]])->assertOk();
+        $two = $this->qa07ContextUpload($s, 's1', 'a.pdf', 'second')->assertOk();
+        Storage::disk('local')->assertExists($two->json('path'));
+    }
+
+    public function test_qa07_inc075_a10_distinct_request_upload_allowed(): void
+    {
+        $this->assignment(); $s = $this->student();
+        $one = $this->qa07Material($s, 'm1', 'a.pdf', 'same');
+        $this->saveIntegrityPayload($s, [['id'=>'s1','materiales'=>[$one]],['id'=>'s2','materiales'=>[]]])->assertOk();
+        $two = $this->qa07ContextUpload($s, 's2', 'a.pdf', 'same')->assertOk();
+        Storage::disk('local')->assertExists($two->json('path'));
+    }
+
+    private function qa07HistoricalFixture(User $s, $r): array
+    {
+        $one = $this->qa07Material($s, 'm1', 'a.pdf', 'same');
+        $two = $this->qa07Material($s, 'm2', 'b.pdf', 'same');
+        $payload = [['id'=>'s1','materiales'=>[$one]]];
+        $this->saveIntegrityPayload($s, $payload)->assertOk();
+        $payload[0]['materiales'][] = $two;
+        \Illuminate\Support\Facades\DB::table('case_sections')->where('student_case_id',$r->id)->where('clave','examenes')->update(['payload'=>json_encode($payload)]);
+        return $payload;
+    }
+
+    public function test_qa07_inc075_a11_historical_duplicates_can_be_preserved(): void
+    {
+        $a = $this->assignment(); $s = $this->student(); $r = $this->record($s,$a);
+        $payload = $this->qa07HistoricalFixture($s,$r);
+        $this->saveIntegrityPayload($s,$payload)->assertOk();
+        foreach ($payload[0]['materiales'] as $m) Storage::disk('local')->assertExists($m['archivoPath']);
+    }
+
+    public function test_qa07_inc075_a12_historical_duplicates_cannot_increase(): void
+    {
+        $a = $this->assignment(); $s = $this->student(); $r = $this->record($s,$a);
+        $payload = $this->qa07HistoricalFixture($s,$r);
+        $payload[0]['materiales'][] = $this->qa07Material($s,'m3','c.pdf','same');
+        $this->saveIntegrityPayload($s,$payload)->assertUnprocessable();
+    }
+
+    public function test_qa07_inc075_a13_unknown_request_upload_rejected(): void
+    {
+        $this->assignment(); $s = $this->student();
+        $this->saveIntegrityPayload($s,[['id'=>'s1','materiales'=>[]]])->assertOk();
+        $before = Storage::disk('local')->allFiles();
+        $this->qa07ContextUpload($s,'unknown','a.pdf','same')->assertUnprocessable();
+        $this->assertSame($before,Storage::disk('local')->allFiles());
+    }
+
+    public function test_qa07_inc075_a14_rejected_upload_preserves_originals(): void
+    {
+        $a = $this->assignment(); $s = $this->student(); $r = $this->record($s,$a);
+        $payload = $this->qa07HistoricalFixture($s,$r);
+        $q = \Illuminate\Support\Facades\DB::table('case_sections')->where('student_case_id',$r->id)->where('clave','examenes');
+        $before = $q->value('payload');
+        $files = [];
+        foreach ($payload[0]['materiales'] as $m) $files[$m['archivoPath']] = Storage::disk('local')->get($m['archivoPath']);
+        $this->qa07ContextUpload($s,'s1','c.pdf','same')->assertUnprocessable();
+        $this->assertSame($before,$q->value('payload'));
+        foreach ($files as $path=>$bytes) $this->assertSame($bytes,Storage::disk('local')->get($path));
     }
 
     public function test_integrity_storage_failure_returns_controlled_error(): void
@@ -506,23 +675,29 @@ class ExamAttachmentSecurityTest extends TestCase
 
     public function test_c30_unrelated_teacher_is_forbidden(): void
     {
+        config(['app.debug' => false]);
         [$a, $s, $r, $path] = $this->qaTeacherAttachment();
         $teacher = User::factory()->create(['activo' => true]);
         $teacher->assignRole('docente');
-        $this->actingAs($teacher)->getJson($this->qaTeacherFileUrl($r, $path))->assertForbidden();
+        $denied = $this->actingAs($teacher)->getJson($this->qaTeacherFileUrl($r, $path))->assertForbidden();
+        $this->assertQa07PrivateDenial($denied, $path);
     }
 
     public function test_c31_student_is_forbidden(): void
     {
+        config(['app.debug' => false]);
         [$a, $s, $r, $path] = $this->qaTeacherAttachment();
-        $this->actingAs($s)->getJson($this->qaTeacherFileUrl($r, $path))->assertForbidden();
+        $denied = $this->actingAs($s)->getJson($this->qaTeacherFileUrl($r, $path))->assertForbidden();
+        $this->assertQa07PrivateDenial($denied, $path);
     }
 
     public function test_c32_guest_is_unauthorized(): void
     {
+        config(['app.debug' => false]);
         [$a, $s, $r, $path] = $this->qaTeacherAttachment();
         $this->app['auth']->guard('web')->logout();
-        $this->getJson($this->qaTeacherFileUrl($r, $path))->assertUnauthorized();
+        $denied = $this->getJson($this->qaTeacherFileUrl($r, $path))->assertUnauthorized();
+        $this->assertQa07PrivateDenial($denied, $path);
     }
 
     public function test_c33_missing_file_is_not_found(): void
@@ -534,21 +709,27 @@ class ExamAttachmentSecurityTest extends TestCase
 
     public function test_c34_other_record_file_is_not_found(): void
     {
+        config(['app.debug' => false]);
         [$a, $s, $r, $path] = $this->qaTeacherAttachment();
         $other = $this->record($this->student(), $a);
-        $this->actingAs(User::findOrFail($a->docente_id))->getJson($this->qaTeacherFileUrl($other, $path))->assertNotFound();
+        $denied = $this->actingAs(User::findOrFail($a->docente_id))->getJson($this->qaTeacherFileUrl($other, $path))->assertNotFound();
+        $this->assertQa07PrivateDenial($denied, $path);
     }
 
     public function test_c35_invalid_filename_is_not_found(): void
     {
+        config(['app.debug' => false]);
         [$a, $s, $r, $path] = $this->qaTeacherAttachment();
-        $this->actingAs(User::findOrFail($a->docente_id))->getJson($this->qaTeacherFileUrl($r, 'invalid.txt'))->assertNotFound();
+        $denied = $this->actingAs(User::findOrFail($a->docente_id))->getJson($this->qaTeacherFileUrl($r, 'invalid.txt'))->assertNotFound();
+        $this->assertQa07PrivateDenial($denied, $path);
     }
 
     public function test_c36_unassociated_file_is_not_found(): void
     {
+        config(['app.debug' => false]);
         [$a, $s, $r, $path] = $this->qaTeacherAttachment(associated: false);
-        $this->actingAs(User::findOrFail($a->docente_id))->getJson($this->qaTeacherFileUrl($r, $path))->assertNotFound();
+        $denied = $this->actingAs(User::findOrFail($a->docente_id))->getJson($this->qaTeacherFileUrl($r, $path))->assertNotFound();
+        $this->assertQa07PrivateDenial($denied, $path);
     }
 
     public function test_c37_teacher_file_has_private_headers(): void
@@ -1197,4 +1378,30 @@ class ExamAttachmentSecurityTest extends TestCase
             ]);
     }
 
+
+    private function assertQa07PrivateDenial($response, ?string $path): void
+    {
+        // Explicitly exercise production-style error rendering in these tests.
+        $this->assertFalse((bool) config('app.debug'));
+        $body = (string) $response->getContent();
+        foreach (['clinical-exams/', '/var/www/html/', 'storage/app/private', 'Stack trace:', 'SQLSTATE[', '%PDF-'] as $secret) {
+            $this->assertStringNotContainsString($secret, $body);
+        }
+        $this->assertFalse($response->headers->has('Content-Disposition'));
+        if ($path !== null) {
+            $this->assertStringNotContainsString(basename($path), $body);
+            if (Storage::disk('local')->exists($path)) {
+                $bytes = Storage::disk('local')->get($path);
+                if (is_string($bytes) && strlen($bytes) >= 16) {
+                    $this->assertStringNotContainsString($bytes, $body);
+                }
+            }
+        }
+        if (str_contains((string) $response->headers->get('Content-Type'), 'application/json')) {
+            $json = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
+            foreach (['exception', 'trace', 'file', 'line'] as $key) {
+                $this->assertArrayNotHasKey($key, $json);
+            }
+        }
+    }
 }

@@ -269,6 +269,11 @@ class StudentCaseController extends Controller
                     'El registro de exámenes no tiene un formato válido.'
                 );
 
+                // QA-07: serialize historical comparison with other section saves.
+                $record = StudentCase::with('assignment.clinicalCase')->whereKey($record->id)->lockForUpdate()->firstOrFail();
+                FourthYear::requireEditable($record);
+                $previous = CaseSection::where('student_case_id', $record->id)->where('clave', 'examenes')->lockForUpdate()->first();
+                $historical = json_decode($previous?->payload ?? '[]', true);
                 $usedAttachmentPaths = [];
 
                 foreach ($decoded as $solicitudIndex => $solicitud) {
@@ -285,6 +290,19 @@ class StudentCaseController extends Controller
                         422,
                         'Los materiales de examen no son válidos.'
                     );
+
+                    $usedContentHashes = [];
+                    $historicalPaths = [];
+                    $requestId = $solicitud['id'] ?? null;
+                    if (is_string($requestId) && $requestId !== '') {
+                        foreach ((array) $historical as $oldRequest) {
+                            if (($oldRequest['id'] ?? null) !== $requestId) continue;
+                            foreach ((array) ($oldRequest['materiales'] ?? []) as $oldMaterial) {
+                                $oldPath = $oldMaterial['archivoPath'] ?? null;
+                                if (is_string($oldPath)) $historicalPaths[$oldPath] = true;
+                            }
+                        }
+                    }
 
                     foreach ($materiales as $materialIndex => $material) {
                         abort_unless(
@@ -337,6 +355,13 @@ class StudentCaseController extends Controller
                         );
 
                         $usedAttachmentPaths[$path] = true;
+
+                        // QA-07 INC-075: reject identical content within one exam request.
+                        $contentHash = @hash_file('sha256', \Storage::disk('local')->path($path));
+                        abort_unless(is_string($contentHash), 503, 'No fue posible verificar el archivo adjunto.');
+                        $isHistorical = isset($historicalPaths[$path]);
+                        abort_if(isset($usedContentHashes[$contentHash]) && (!$isHistorical || !$usedContentHashes[$contentHash]), 422, 'El contenido del archivo ya esta asociado a esta solicitud de examen.');
+                        $usedContentHashes[$contentHash] = $isHistorical;
 
                         // COR-QA-002 INC-013 a INC-016: ruta canónica independiente del dominio.
                         $parameters = ['code' => $code, 'filename' => $filename];
@@ -521,9 +546,27 @@ class StudentCaseController extends Controller
 
             $request->validate([
                 'archivo' => 'required|file|mimes:jpg,jpeg,png,pdf|max:10240',
+                'solicitud_id' => 'sometimes|required|string|max:160',
             ]);
 
             $file = $request->file('archivo');
+            // QA-07: reject already associated content before physical storage.
+            if ($request->has('solicitud_id')) {
+                $snapshot = CaseSection::where('student_case_id', $record->id)->where('clave', 'examenes')->first();
+                $requests = json_decode($snapshot?->payload ?? '[]', true);
+                $matches = array_values(array_filter((array) $requests, fn ($item) => ($item['id'] ?? null) === $request->input('solicitud_id')));
+                abort_unless(count($matches) === 1, 422, 'La solicitud de examen no existe en esta ficha.');
+                $incomingHash = @hash_file('sha256', $file->getRealPath());
+                abort_unless(is_string($incomingHash), 503, 'No fue posible verificar el archivo adjunto.');
+                foreach ((array) ($matches[0]['materiales'] ?? []) as $material) {
+                    $oldPath = $material['archivoPath'] ?? null;
+                    if ($oldPath === null) continue;
+                    abort_unless(is_string($oldPath) && preg_match('~^clinical-exams/'.$record->id.'/[A-Za-z0-9]{40}\.(?:jpg|jpeg|png|pdf)$~iD', $oldPath), 422, 'El archivo no pertenece a esta ficha clinica.');
+                    $oldHash = @hash_file('sha256', \Storage::disk('local')->path($oldPath));
+                    abort_unless(is_string($oldHash), 503, 'No fue posible verificar el archivo adjunto.');
+                    abort_if($incomingHash === $oldHash, 422, 'El contenido del archivo ya esta asociado a esta solicitud de examen.');
+                }
+            }
             $filename = $file->hashName();
 
             // QA-06 INC-070: limpiar escrituras parciales.

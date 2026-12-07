@@ -2351,12 +2351,17 @@
             });
 
             let cargaMaterialEnCurso = false;
+let cargaMaterialPendiente = false;
             $('materialForm').addEventListener('submit', async e => {
     e.preventDefault();
 
     // COR-QA-001: comprobar vigencia antes de iniciar la carga.
     if (!requireExamenesEditable()) return;
 
+    if (cargaMaterialPendiente) {
+        aviso('Recarga la ficha y verifica el guardado pendiente antes de continuar.', 'error');
+        return;
+    }
     if (cargaMaterialEnCurso) return;
 
     cargaMaterialEnCurso = true;
@@ -2386,13 +2391,24 @@
     // 🚀 SUBIR ARCHIVO AL SERVIDOR (si existe)
     let archivoSubido = null;
     if (archivo) {
+        try {
+            const bridge = window.Ficha4toBridge;
+            if (!bridge || typeof bridge.flush !== 'function') throw new Error('Bridge unavailable');
+            await bridge.flush();
+        } catch (error) {
+            aviso('No se pudo confirmar la solicitud. Revisa la ficha antes de adjuntar el archivo.', 'error');
+            return;
+        }
+        if (!requireExamenesEditable()) return;
         const formData = new FormData();
         formData.append('archivo', archivo);
+        formData.append('solicitud_id', sol.id);
         formData.append('_token', document.querySelector('meta[name="csrf-token"]').content);
 
         try {
             const response = await fetch(`/4to/casos/${casoId}/secciones/examenes/upload`, {
                 method: 'POST',
+                headers: { 'Accept': 'application/json', 'X-Ficha-Assignment-Id': String(window.__FICHA_4TO.assignment_id), 'X-Ficha-Student-Id': String(window.__FICHA_4TO.student_id) },
                 body: formData,
             });
 
@@ -2410,11 +2426,15 @@
             }
 
             if (!response.ok) {
-                const errorData = await response.json();
-                throw new Error(errorData.message || 'Error al subir el archivo');
+                const errorData = await response.json().catch(() => ({}));
+                const message = response.status === 422 && typeof errorData.message === 'string'
+                    ? errorData.message : 'No se pudo adjuntar el archivo. Revisa la ficha e intenta nuevamente.';
+                aviso(message, 'error');
+                return;
             }
-
+            if (response.redirected) throw new Error('Unexpected redirect');
             archivoSubido = await response.json();
+            if (!archivoSubido?.path || !archivoSubido?.url) throw new Error('Invalid upload response');
 
         } catch (error) {
             aviso('No se pudo adjuntar el archivo. Verifica el formato y vuelve a intentarlo.', 'error');
@@ -2453,19 +2473,24 @@
     sol.materiales.push(mat);
 
     try {
+        const bridge = window.Ficha4toBridge;
+        if (!bridge || typeof bridge.flush !== 'function') throw new Error('Bridge unavailable');
         persistir();
-        render();
-        $('materialForm').reset();
-        archivoArrastrado = null;
-        actualizarNombreArchivo();
-        cargarFecha();
-        confirmarGuardado(archivoSubido
-            ? 'Resultado y archivo guardados correctamente.'
-            : 'Resultado guardado correctamente sin archivo adjunto.');
+        await bridge.flush();
     } catch (err) {
-        sol.materiales.pop();
-        aviso('No se pudo guardar el material. Vuelve a intentarlo.', 'error');
+        // Do not resubmit or delete a file when the server outcome is uncertain.
+        cargaMaterialPendiente = true;
+        aviso('Guardado no confirmado. Conserva los datos y recarga la ficha para verificar el resultado antes de volver a adjuntar.', 'error');
+        return;
     }
+    render();
+    $('materialForm').reset();
+    archivoArrastrado = null;
+    actualizarNombreArchivo();
+    cargarFecha();
+    aviso(archivoSubido
+        ? 'Resultado y archivo guardados correctamente.'
+        : 'Resultado guardado correctamente sin archivo adjunto.');
     } finally { cargaMaterialEnCurso = false; }
 });
             $('limpiarSolicitud').addEventListener('click', () => abrirConfirmacion('Limpiar solicitud',
