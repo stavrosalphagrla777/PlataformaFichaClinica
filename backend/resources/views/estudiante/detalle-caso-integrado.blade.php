@@ -20,7 +20,7 @@
 </div></section>
 @endif
 <section class="case-panel"><h2>Etapas de la ficha clínica</h2><p class="case-help">Completa los registros de cada sección. Puedes guardar borradores. La entrega definitiva se realiza desde la última etapa: <strong>Destino y cierre</strong>.</p>
-<div class="case-stage-grid case-stage-grid-4to">@foreach($sections as $slug=>$info)<a class="case-stage {{ !$canStart && !$record ? 'is-disabled' : '' }}" href="{{ route('preview.estudiante.'.$slug,['caso'=>$case->codigo]) }}"><span class="case-stage-index">{{ $loop->iteration }}</span><span><strong>{{ $info[0] }}</strong><small>{{ $record?->sections?->contains('clave',$slug) ? 'Registro guardado' : 'Pendiente de registro' }}</small></span><span class="case-stage-arrow">›</span></a>@endforeach</div>
+<div class="case-stage-grid case-stage-grid-4to">@foreach($sections as $slug=>$info)<a class="case-stage {{ !$canStart && !$record ? 'is-disabled' : '' }}" href="{{ route('preview.estudiante.'.$slug,['caso'=>$case->codigo] + (request()->routeIs('estudiante.ficha') ? ['ficha'=>$record->id] : [])) }}"><span class="case-stage-index">{{ $loop->iteration }}</span><span><strong>{{ $info[0] }}</strong><small>{{ $record?->sections?->contains('clave',$slug) ? 'Registro guardado' : 'Pendiente de registro' }}</small></span><span class="case-stage-arrow">›</span></a>@endforeach</div>
 </section>
 @if($record?->evaluation?->estado === 'finalizada')
 <section class="case-panel case-feedback" id="retroalimentacion"><h2>Evaluación y retroalimentación docente</h2><p>Estado: <strong>{{ $record->evaluation->estado === 'finalizada' ? 'Evaluación finalizada' : 'Evaluación en borrador' }}</strong></p>

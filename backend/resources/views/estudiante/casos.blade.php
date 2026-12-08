@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="es">
 <head>
@@ -431,10 +430,11 @@
                 'Programada': 'Ver caso'
             }[item.status] || 'Ver caso';
 
-            // Todos pasan primero por el detalle del caso
-            actionLink.href =
-                '{{ route("preview.estudiante.caso", ["id" => "__ID__"]) }}'
-                .replace('__ID__', encodeURIComponent(item.id));
+            // Los registros cerrados o historicos conservan su identidad.
+            const exactRecord = item.record_id && (item.historical || ['Finalizado', 'Tiempo agotado'].includes(item.status));
+            actionLink.href = exactRecord
+                ? '{{ route("estudiante.ficha", ["id" => "__ID__"]) }}'.replace('__ID__', encodeURIComponent(item.record_id))
+                : '{{ route("preview.estudiante.caso", ["id" => "__ID__"]) }}'.replace('__ID__', encodeURIComponent(item.id));
 
             actionCell.appendChild(actionLink);
 

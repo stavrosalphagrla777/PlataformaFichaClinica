@@ -101,3 +101,12 @@
     width: fit-content;
     max-width: 100%;
 }
+
+
+/* QA09 INC-086: dashboard responsive */
+.dashboard-grid > *, .dashboard-grid > .stack > * { min-width: 0; }
+.dashboard-grid .table-wrap, #fichasEntregadas .table-wrap { min-width: 0; max-width: 100%; overflow-x: auto; }
+@media (max-width: 1050px) {
+    .dashboard-grid { grid-template-columns: minmax(0, 1fr); }
+    .dashboard-grid > .stack { grid-template-columns: minmax(0, 1fr); }
+}

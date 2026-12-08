@@ -61,6 +61,44 @@ class ExamAttachmentSecurityTest extends TestCase
         ], array_merge(['Accept' => 'application/json'], $headers));
     }
 
+    public function test_qa09_inc087_historical_attachment_after_renewal(): void
+    {
+        $a = $this->assignment();
+        $s = $this->student();
+        $r = $this->record($s, $a);
+        $upload = $this->upload($s)->assertOk();
+        $path = $upload->json('path');
+        $url = $upload->json('url');
+        $this->saveReference($s, $path, $url)->assertOk();
+        $original = Storage::disk('local')->get($path);
+        $pending = $this->upload($s, file: UploadedFile::fake()->createWithContent('pendiente.pdf', Storage::disk('local')->get($path).chr(10).'QA09-PENDIENTE-INC087'))->assertOk();
+        $a->update(['estado' => 'Inactiva']);
+        $renewed = $a->replicate();
+        $renewed->fill(['estado' => 'Activa', 'inicio' => now()->subMinute(), 'termino' => now()->addDay()]);
+        $renewed->save();
+        $new = $this->record($s, $renewed);
+        $download = $this->actingAs($s)->get($url)->assertOk();
+        $download->assertHeader('X-Content-Type-Options', 'nosniff');
+        $this->assertStringContainsString('no-store', $download->headers->get('Cache-Control'));
+        $this->assertSame($original, file_get_contents($download->baseResponse->getFile()->getPathname()));
+        $this->actingAs($s)->get($pending->json('url'))->assertNotFound();
+        $other = $this->student();
+        $this->record($other, $renewed);
+        $this->actingAs($other)->get($url)->assertNotFound();
+        $this->actingAs($s)->get('/4to/casos/CAS-OTRO/archivos/'.basename($path))->assertNotFound();
+        $s->update(['curso' => '4° B']);
+        $this->actingAs($s)->get($url)->assertNotFound();
+        $s->update(['curso' => '4° A']);
+        $collision = "clinical-exams/{$new->id}/".basename($path);
+        Storage::disk('local')->put($collision, 'collision');
+        $this->actingAs($s)->get($url)->assertNotFound();
+        Storage::disk('local')->delete($collision);
+        $renewed->update(['estado' => 'Inactiva']);
+        $this->actingAs($s)->get($url)->assertOk();
+        $this->assertSame($original, Storage::disk('local')->get($path));
+    }
+
+
     public function test_valid_pdf_is_stored_in_own_record_directory(): void
     {
         $a = $this->assignment(); $s = $this->student(); $r = $this->record($s, $a);

@@ -44,6 +44,20 @@
     const target = type === 'local' ? localStorage : sessionStorage;
     const nativeSet = Storage.prototype.setItem;
     const nativeRemove = Storage.prototype.removeItem;
+    // INC-087: keep the server key stable, isolate browser storage by record context.
+    const nativeGet = Storage.prototype.getItem;
+    if (!cfg.student_id || !cfg.assignment_id) throw new Error('Missing clinical storage context');
+    const physicalKey = 'fctp-context:' + encodeURIComponent(String(cfg.student_id)) + ':' + encodeURIComponent(String(cfg.assignment_id)) + ':' + key;
+    Storage.prototype.getItem = function (storageKey) {
+        return nativeGet.call(this, this === target && String(storageKey) === key ? physicalKey : storageKey);
+    };
+    Storage.prototype.removeItem = function (storageKey) {
+        if (this === target && String(storageKey) === key) {
+            if (!isEditable()) throw new Error('Ficha cerrada');
+            return nativeRemove.call(this, physicalKey);
+        }
+        return nativeRemove.call(this, storageKey);
+    };
     const snapshot = cfg.snapshots?.[slug];
     let hasServerCopy = !!snapshot;
     // OBS-SV-01: aislar el borrador de Signos vitales por asignación.
@@ -58,7 +72,7 @@
         )
         : 'ficha-tp-ui-borrador-' +
             String(cfg.student_id || 'unknown') + '-' +
-            cfg.codigo + '-' + slug;
+            String(cfg.assignment_id || 'unknown') + '-' + cfg.codigo + '-' + slug;
     let uiDraftVersion = 0;
     let pendingSaves = 0;
     let examSaveFailed = false;
@@ -176,8 +190,8 @@
 
 
     try {
-        nativeRemove.call(target, key);
-        if (snapshot?.key === key && snapshot?.type === type) nativeSet.call(target, key, snapshot.value);
+        nativeRemove.call(target, physicalKey);
+        if (snapshot?.key === key && snapshot?.type === type) nativeSet.call(target, physicalKey, snapshot.value);
     } catch (error) { console.warn('No se puede acceder al borrador local:', error); }
 
     let banner = null;
@@ -227,13 +241,9 @@
                 };
 
                 // OBS-SV-01: vincular el guardado con su contexto original.
-                if (strictConfirmation) {
-                    if (slug === 'examenes' && (!cfg.assignment_id || !cfg.student_id)) {
-                        throw new Error('Missing exam save context');
-                    }
-                    headers['X-Ficha-Assignment-Id'] = String(cfg.assignment_id);
-                    headers['X-Ficha-Student-Id'] = String(cfg.student_id);
-                }
+                if (!cfg.assignment_id || !cfg.student_id) throw new Error('Missing save context');
+                headers['X-Ficha-Assignment-Id'] = String(cfg.assignment_id);
+                headers['X-Ficha-Student-Id'] = String(cfg.student_id);
 
                 const response = await fetch(url, {
                     method: 'PUT',
@@ -373,7 +383,7 @@
                 status('Ficha cerrada: no se admiten nuevos registros.', true);
                 throw new Error('Ficha cerrada');
             }
-            nativeSet.call(this, storageKey, value);
+            nativeSet.call(this, physicalKey, value);
             void synchronize(String(value)).catch(() => {});
             return;
         }
@@ -538,7 +548,7 @@
         }
 
         try {
-            nativeSet.call(target, key, payload);
+            nativeSet.call(target, physicalKey, payload);
         } catch (error) {
             console.warn(
                 'Registro confirmado en el servidor, pero no en el almacenamiento local:',
@@ -700,7 +710,7 @@
             }
 
             try {
-                nativeSet.call(target, key, payload);
+                nativeSet.call(target, physicalKey, payload);
             } catch (error) {
                 console.warn(
                     'No fue posible actualizar el almacenamiento local:',
@@ -816,6 +826,7 @@
             const match = url.pathname.match(/^\/estudiante\/([a-z0-9_-]+)$/i);
             if (!match || !slugs[match[1]]) return;
             url.searchParams.set('caso', cfg.codigo);
+            if (cfg.historical && cfg.record_id) url.searchParams.set('ficha', String(cfg.record_id));
             link.href = url.pathname + url.search + url.hash;
         });
         // Respaldo temporal de campos que el estudiante está editando antes de pulsar

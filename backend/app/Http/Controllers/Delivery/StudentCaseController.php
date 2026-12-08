@@ -33,19 +33,35 @@ class StudentCaseController extends Controller
                 : FourthYear::assignmentsFor($request->user())
         )->orderByDesc('inicio')->get();
 
-        $studentRecords = StudentCase::with('evaluation')
+        $currentIds = $assignments->unique(fn ($assignment) => $assignment->clinicalCase->codigo)->pluck('id');
+        $studentRecords = StudentCase::with('evaluation', 'assignment.clinicalCase')
             ->where('estudiante_id', $request->user()->id)
-            ->whereIn('case_assignment_id', $assignments->pluck('id'))
             ->get()
-            ->keyBy('case_assignment_id');
+            ->filter(function ($record) use ($request, $third) {
+                $assignment = $record->assignment;
+                $level = $third ? '3.º medio' : '4.º medio';
+                return $assignment && $assignment->clinicalCase
+                    && ($third || FourthYear::isFourthYear($request->user()))
+                    && $assignment->nivel === $level
+                    && $assignment->clinicalCase->nivel === $level
+                    && FourthYear::matchesCourse($request->user()->curso, $assignment->curso);
+            })->keyBy('case_assignment_id');
 
-        $casosPayload = $assignments->map(function ($assignment) use ($studentRecords) {
+        $assignments = $assignments->filter(fn ($assignment) => $currentIds->contains($assignment->id))
+            ->concat($studentRecords->map(fn ($record) => $record->assignment))
+            ->unique('id')->sortByDesc('inicio')->values();
+
+        $casosPayload = $assignments->map(function ($assignment) use ($studentRecords, $currentIds) {
             $case = $assignment->clinicalCase;
             $record = $studentRecords->get($assignment->id);
+            $historical = !$currentIds->contains($assignment->id);
             $state = FourthYear::status($record, $assignment);
+            if ($historical && $state !== 'Entregada') $state = 'Tiempo agotado';
 
             return [
                 'id' => $case->codigo,
+                'record_id' => $record?->id,
+                'historical' => $historical,
                 'esi' => $case->esi ? substr($case->esi, -1) : 'Sin clasificar',
                 'name' => $case->titulo,
                 'patient' => $case->paciente ?: 'Paciente simulado',
@@ -70,7 +86,7 @@ class StudentCaseController extends Controller
                     ? (int) $record->evaluation->porcentaje
                     : null,
                 'description' => strip_tags($case->descripcion),
-                'available' => FourthYear::canStart($assignment),
+                'available' => !$historical && FourthYear::canStart($assignment),
                 'nivel' => $case->nivel,
             ];
         })->all();
@@ -724,9 +740,43 @@ class StudentCaseController extends Controller
             404
         );
 
-        $record = $this->getStudentRecord($request, $code, false);
-
-        $path = "clinical-exams/{$record->id}/{$filename}";
+        // QA09 INC087: retain current uploads and resolve associated historical files.
+        $user = $request->user();
+        abort_unless(FourthYear::isFourthYear($user), 404);
+        $records = StudentCase::with(['assignment.clinicalCase', 'sections'])
+            ->where('estudiante_id', $user->id)
+            ->whereHas('assignment.clinicalCase', fn ($q) => $q->where('codigo', $code))
+            ->get();
+        $current = FourthYear::assignmentsFor($user)
+            ->whereHas('clinicalCase', fn ($q) => $q->where('codigo', $code))
+            ->orderByDesc('inicio')->first();
+        $paths = [];
+        foreach ($records as $record) {
+            $assignment = $record->assignment;
+            if ($assignment->nivel !== '4.º medio' || $assignment->clinicalCase->nivel !== '4.º medio'
+                || !FourthYear::matchesCourse($user->curso, $assignment->curso)) continue;
+            $candidate = "clinical-exams/{$record->id}/{$filename}";
+            if (!\Storage::disk('local')->exists($candidate)) continue;
+            if ($current && $current->id === $assignment->id) {
+                $paths[] = $candidate;
+                continue;
+            }
+            foreach ($record->sections->where('clave', 'examenes') as $section) {
+                $exams = json_decode($section->payload ?? '', true);
+                if (!is_array($exams) || !array_is_list($exams)) continue;
+                foreach ($exams as $exam) {
+                    if (!is_array($exam) || !is_array($exam['materiales'] ?? null)) continue;
+                    foreach ($exam['materiales'] as $material) {
+                        if (is_array($material) && ($material['archivoPath'] ?? null) === $candidate) {
+                            $paths[] = $candidate;
+                            break 3;
+                        }
+                    }
+                }
+            }
+        }
+        abort_unless(count($paths) === 1, 404);
+        $path = $paths[0];
 
         abort_unless(
             \Storage::disk('local')->exists($path),

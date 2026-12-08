@@ -1,6 +1,8 @@
 {{-- Menú compartido para todas las etapas de 4.º medio. --}}
 @php
     $sidebarCodigo = $case->codigo ?? ($ficha4toContext['codigo'] ?? request()->query('caso'));
+    $historicalId = ($ficha4toContext['historical'] ?? false) ? $ficha4toContext['record_id'] : ((request()->routeIs('estudiante.ficha')) ? ($record?->id ?? null) : null);
+    $sidebarParams = ['caso' => $sidebarCodigo] + ($historicalId ? ['ficha' => $historicalId] : []);
     $sidebarSeccion = request()->segment(2) === 'caso' ? 'resumen' : request()->segment(2);
     $sidebarEtapas = [
         ['resumen', 'Resumen', 'sidebarFicha'],
@@ -41,8 +43,8 @@
         @foreach ($sidebarEtapas as [$slug, $etiqueta, $identificador])
             @php
                 $enlace = $slug === 'resumen'
-                    ? route('preview.estudiante.caso', ['id' => $sidebarCodigo])
-                    : route('preview.estudiante.' . $slug, ['caso' => $sidebarCodigo]);
+                    ? ($historicalId ? route('estudiante.ficha', ['id' => $historicalId]) : route('preview.estudiante.caso', ['id' => $sidebarCodigo]))
+                    : route('preview.estudiante.' . $slug, $sidebarParams);
                 $seleccionada = $sidebarSeccion === $slug;
             @endphp
             <a class="nav-link {{ $seleccionada ? 'active' : '' }}" id="{{ $identificador }}"

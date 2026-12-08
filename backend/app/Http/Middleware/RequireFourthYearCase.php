@@ -18,32 +18,47 @@ class RequireFourthYearCase
             return redirect()->route('preview.estudiante.casos');
         }
 
-        $assignment = FourthYear::assignment($request->user(), $code);
+        $requested = $request->query('ficha');
+        $historical = $requested !== null;
+        if ($historical) {
+            abort_unless(is_string($requested) && ctype_digit($requested) && (int) $requested > 0, 404);
+            $record = StudentCase::with('sections', 'assignment.clinicalCase')
+                ->where('estudiante_id', $request->user()->id)
+                ->whereKey($requested)->firstOrFail();
+            $assignment = $record->assignment;
+            abort_unless(FourthYear::isFourthYear($request->user()) &&
+                $assignment->nivel === '4.º medio' &&
+                $assignment->clinicalCase->nivel === '4.º medio' &&
+                FourthYear::matchesCourse($request->user()->curso, $assignment->curso), 403);
+            abort_unless($assignment->clinicalCase->codigo === $code, 404);
+        } else {
+            $assignment = FourthYear::assignment($request->user(), $code);
 
-        $record = StudentCase::with('sections')
-            ->where('case_assignment_id', $assignment->id)
-            ->where('estudiante_id', $request->user()->id)
-            ->first();
+            $record = StudentCase::with('sections')
+                ->where('case_assignment_id', $assignment->id)
+                ->where('estudiante_id', $request->user()->id)
+                ->first();
 
-        if (!$record && !FourthYear::canStart($assignment)) {
-            return redirect()
-                ->route('preview.estudiante.casos')
-                ->with('error', 'Este caso aún no está disponible o ya venció.');
-        }
+            if (!$record && !FourthYear::canStart($assignment)) {
+                return redirect()
+                    ->route('preview.estudiante.casos')
+                    ->with('error', 'Este caso aún no está disponible o ya venció.');
+            }
 
-        if (!$record) {
-            $record = StudentCase::firstOrCreate(
-                [
-                    'case_assignment_id' => $assignment->id,
-                    'estudiante_id' => $request->user()->id,
-                ],
-                [
-                    'started_at' => now(),
-                    'estado' => 'En desarrollo',
-                ]
-            );
+            if (!$record) {
+                $record = StudentCase::firstOrCreate(
+                    [
+                        'case_assignment_id' => $assignment->id,
+                        'estudiante_id' => $request->user()->id,
+                    ],
+                    [
+                        'started_at' => now(),
+                        'estado' => 'En desarrollo',
+                    ]
+                );
 
-            $record->load('sections');
+                $record->load('sections');
+            }
         }
 
         $sectionSnapshots = [];
@@ -70,7 +85,9 @@ class RequireFourthYearCase
             'titulo' => $assignment->clinicalCase->titulo,
             'segmentario' => $assignment->clinicalCase->segmentario ?? [],
             'assignment_id' => $assignment->id,
-            'editable' => FourthYear::editable($record),
+            'record_id' => $record->id,
+            'historical' => $historical,
+            'editable' => !$historical && FourthYear::editable($record),
             'status' => FourthYear::status($record, $assignment),
             'expires_at' => $expiresAt->toIso8601String(),
             'snapshots' => $sectionSnapshots,
