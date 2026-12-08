@@ -5,10 +5,10 @@
     "keywords": ["laravel", "framework"],
     "license": "MIT",
     "require": {
-        "php": "^8.2",
-        "laravel/framework": "^11.0",
-        "laravel/tinker": "^2.9",
+        "php": "^8.4.1",
+        "laravel/framework": "^12.74",
         "laravel/sanctum": "^4.0",
+        "laravel/tinker": "^2.9",
         "spatie/laravel-permission": "^6.0"
     },
     "require-dev": {
@@ -56,7 +56,7 @@
         "preferred-install": "dist",
         "sort-packages": true,
         "audit": {
-            "block-insecure": false
+            "block-insecure": true
         },
         "allow-plugins": {
             "pestphp/pest-plugin": true,
