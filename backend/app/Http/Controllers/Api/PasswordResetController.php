@@ -7,7 +7,9 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Auth\Events\PasswordReset;
-use Illuminate\Support\Str;
+use App\Support\AccountAccessRevocation;
+use App\Models\User;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -39,20 +41,12 @@ class PasswordResetController extends Controller
         $status = Password::reset(
             $request->only('email', 'password', 'password_confirmation', 'token'),
             function ($user, $password) {
-                $user->forceFill([
-                    'password' => Hash::make($password)
-                ])->setRememberToken(Str::random(60));
-
-                $user->save();
-
-                // Borrar todos los tokens del usuario al cambiar la contraseña
-                $user->tokens()->delete();
-                if (config('session.driver') === 'database') {
-                    \Illuminate\Support\Facades\DB::connection(config('session.connection'))
-                        ->table(config('session.table', 'sessions'))->where('user_id', $user->id)->delete();
-                }
-
-                event(new PasswordReset($user));
+                DB::transaction(function () use ($user, $password) {
+                    $user = User::query()->lockForUpdate()->findOrFail($user->getKey());
+                    $user->forceFill(['password' => Hash::make($password)])->save();
+                    AccountAccessRevocation::revoke($user);
+                    event(new PasswordReset($user));
+                });
             }
         );
 

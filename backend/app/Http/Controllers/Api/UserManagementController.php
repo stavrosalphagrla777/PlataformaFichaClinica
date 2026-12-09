@@ -5,6 +5,10 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Support\CourseAccess;
+use App\Support\AccountAccessRevocation;
+use App\Support\AdminMutationGuard;
+use App\Support\ActivityAudit;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
@@ -69,7 +73,8 @@ class UserManagementController extends Controller
     {
         $request->validate([
             'name' => 'required|string',
-            'email' => 'required|email|unique:users',
+            'email' => ['required', 'email', 'max:255', 'unique:users', app()->environment('production') ? 'not_regex:/@ficha\.test$/i' : 'string'],
+            'username' => 'nullable|alpha_dash|max:60|unique:users,username',
             "password" => "required|string|min:" . (app()->environment("production") ? 12 : 8),
             'rol' => 'required|in:administrador,docente,estudiante|exists:roles,name',
             'nivel_educativo' => 'exclude_unless:rol,estudiante|required|in:3_medio,4_medio',
@@ -78,16 +83,22 @@ class UserManagementController extends Controller
 
         $this->validateAcademicCourse($request);
 
-        $user = User::create([
-            'name' => $request->name,
-            'email' => $request->email,
-            'password' => Hash::make($request->password),
-            'nivel_educativo' => $request->rol === 'estudiante' ? $request->nivel_educativo : null,
-            'curso' => $request->rol === 'estudiante' ? $request->curso : null,
-            'activo' => true,
-        ]);
+        $user = DB::transaction(function () use ($request) {
+            AdminMutationGuard::lock($request->user());
+            $user = User::create([
+                'username' => $request->input('username'),
+                'name' => $request->name,
+                'email' => $request->email,
+                'password' => Hash::make($request->password),
+                'nivel_educativo' => $request->rol === 'estudiante' ? $request->nivel_educativo : null,
+                'curso' => $request->rol === 'estudiante' ? $request->curso : null,
+                'activo' => true,
+            ]);
 
-        $user->assignRole($request->rol);
+            $user->assignRole($request->rol);
+            ActivityAudit::record($request->user(), 'crear_usuario', 'Alta administrativa API', $user);
+            return $user;
+        });
         $user->refresh();
 
         return response()->json([
@@ -108,10 +119,18 @@ class UserManagementController extends Controller
     {
         $request->validate([
             'name' => 'sometimes|string',
-            'email' => 'sometimes|email|unique:users,email,' . $user->id,
+            'email' => ['sometimes', 'required', 'email', 'max:255', 'unique:users,email,' . $user->id, app()->environment('production') ? 'not_regex:/@ficha\.test$/i' : 'string'],
         ]);
 
-        $user->update($request->only('name', 'email'));
+        DB::transaction(function () use ($request, $user) {
+            AdminMutationGuard::lock($request->user());
+            $lockedUser = User::query()->lockForUpdate()->findOrFail($user->getKey());
+            $lockedUser->update($request->only('name', 'email'));
+            if ($lockedUser->wasChanged('email')) {
+                AccountAccessRevocation::revoke($lockedUser);
+            }
+            ActivityAudit::record($request->user(), 'actualizar_usuario', 'Edicion administrativa API', $lockedUser);
+        });
         $user->refresh();
 
         return response()->json([
@@ -133,8 +152,13 @@ class UserManagementController extends Controller
         if ($request->user()->id === $user->id) {
             return response()->json(['message' => 'No puedes desactivar tu propia cuenta.'], 422);
         }
-        $user->update(['activo' => false]);
-        $user->tokens()->delete();
+        DB::transaction(function () use ($user, $request) {
+            AdminMutationGuard::lock($request->user());
+            $lockedUser = User::query()->lockForUpdate()->findOrFail($user->getKey());
+            $lockedUser->update(['activo' => false]);
+            AccountAccessRevocation::revoke($lockedUser);
+            ActivityAudit::record($request->user(), 'desactivar_usuario', 'Desactivacion administrativa API', $lockedUser);
+        });
         $user->refresh();
 
         return response()->json([
@@ -151,9 +175,14 @@ class UserManagementController extends Controller
     }
 
     /** Habilita una cuenta desactivada. */
-    public function activar(User $user)
+    public function activar(User $user, Request $request)
     {
-        $user->update(['activo' => true]);
+        DB::transaction(function () use ($user, $request) {
+            AdminMutationGuard::lock($request->user());
+            $lockedUser = User::query()->lockForUpdate()->findOrFail($user->getKey());
+            $lockedUser->update(['activo' => true]);
+            ActivityAudit::record($request->user(), 'activar_usuario', 'Activacion administrativa API', $lockedUser);
+        });
         $user->refresh();
 
         return response()->json([
@@ -184,7 +213,9 @@ class UserManagementController extends Controller
 
         $this->validateAcademicCourse($request);
 
-        \Illuminate\Support\Facades\DB::transaction(function () use ($user, $request) {
+        DB::transaction(function () use ($user, $request) {
+            AdminMutationGuard::lock($request->user());
+            $user = User::query()->lockForUpdate()->findOrFail($user->getKey());
             $roleChanged = !$user->hasRole($request->rol) || $user->getRoleNames()->count() !== 1;
             $user->syncRoles([$request->rol]);
             $user->update([
@@ -192,8 +223,9 @@ class UserManagementController extends Controller
                 'curso' => $request->rol === 'estudiante' ? $request->curso : null,
             ]);
             if ($roleChanged) {
-                $user->tokens()->delete();
+                AccountAccessRevocation::revoke($user);
             }
+            ActivityAudit::record($request->user(), 'actualizar_rol_nivel', 'Cambio administrativo de rol y nivel API', $user);
         });
 
         $user->refresh();

@@ -1,19 +1,118 @@
-# Archivo ADICIONAL para producción. No modifica el Dockerfile original de Alexis.
-FROM php:8.4-fpm-bookworm
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    git unzip ca-certificates libzip-dev libpng-dev libonig-dev libxml2-dev libcurl4-openssl-dev \
-    && docker-php-ext-install pdo_mysql mbstring zip gd bcmath dom curl \
+# Dockerfile de produccion - Plataforma Ficha Clinica
+# Runtime de produccion - Debian 13 Trixie
+# Construccion multietapa y runtime reforzado.
+
+ARG PHP_IMAGE=php:8.4.28-fpm-trixie@sha256:1327e83d244197daaedb1047a0517b9effc66313b3c99939c837fdc9d142d3ce
+
+FROM ${PHP_IMAGE} AS php-builder
+
+RUN apt-get update -o APT::Update::Error-Mode=any \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends \
+    git unzip ca-certificates libzip-dev libpng-dev libicu-dev libjpeg62-turbo-dev libwebp-dev libfreetype-dev \
+    && docker-php-ext-configure gd --with-jpeg --with-webp --with-freetype \
+    && docker-php-ext-install pdo_mysql zip gd bcmath intl \
     && rm -rf /var/lib/apt/lists/*
+
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
-COPY php-uploads.ini /usr/local/etc/php/conf.d/99-ficha-uploads.ini
+
 WORKDIR /var/www/html
+
 COPY composer.json composer.lock ./
+
 RUN composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader --no-scripts
+
 COPY . .
-RUN mkdir -p storage/framework/cache/data storage/framework/sessions storage/framework/testing storage/framework/views storage/logs bootstrap/cache \
+
+FROM node:24-bookworm-slim AS frontend
+
+WORKDIR /build
+
+COPY --from=php-builder /var/www/html/ ./
+
+RUN npm ci --include=dev --no-audit --no-fund
+
+RUN npm run build && test -s public/build/manifest.json
+
+FROM ${PHP_IMAGE} AS app
+
+RUN apt-get update -o APT::Update::Error-Mode=any \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends \
+    ca-certificates libzip5 libpng16-16t64 libicu76 libjpeg62-turbo libwebp7 libfreetype6 \
+    && apt-mark manual \
+    libpng16-16t64 libzip5 libonig5 libxml2 libicu76 libjpeg62-turbo libwebp7 libfreetype6 \
+    libcurl4t64 libssl3t64 libsqlite3-0 \
+    libzstd1 zlib1g libc6 libkrb5-3 libgssapi-krb5-2 \
+    && apt-get purge -y patch linux-libc-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=php-builder /usr/local/lib/php/extensions/ /usr/local/lib/php/extensions/
+
+COPY --from=php-builder /usr/local/etc/php/conf.d/ /usr/local/etc/php/conf.d/
+
+COPY --from=php-builder /usr/bin/composer /usr/bin/composer
+
+COPY php-uploads.ini /usr/local/etc/php/conf.d/99-ficha-uploads.ini
+
+WORKDIR /var/www/html
+
+COPY --from=php-builder /var/www/html/ /var/www/html/
+
+COPY --from=frontend /build/public/build/ /var/www/html/public/build/
+
+RUN chown root:root /var/www/html \
+    && chmod 755 /var/www/html \
+    && mkdir -p storage/app/private storage/app/public storage/framework/cache/data storage/framework/sessions storage/framework/testing storage/framework/views storage/logs bootstrap/cache \
     && chown -R www-data:www-data storage bootstrap/cache \
+    && chmod 750 storage/app storage/app/private storage/app/public \
     && composer dump-autoload --optimize --no-scripts \
-    && php artisan package:discover --no-ansi
+    && php artisan package:discover --no-ansi \
+    && composer check-platform-reqs --no-dev --no-interaction \
+    && php-fpm -t
+
+# SEC-PROD-007: retirada controlada de permisos SUID y SGID.
+RUN set -e; \
+    for f in \
+        /usr/bin/su \
+        /usr/bin/chfn \
+        /usr/bin/chsh \
+        /usr/bin/passwd \
+        /usr/bin/newgrp \
+        /usr/bin/gpasswd \
+        /usr/bin/mount \
+        /usr/bin/umount \
+        /usr/bin/expiry \
+        /usr/bin/chage \
+        /usr/sbin/unix_chkpwd; \
+    do \
+        test -f "$f"; \
+        chmod ug-s "$f"; \
+    done; \
+    remaining="$(find /usr/bin /usr/sbin /usr/local/bin /usr/local/sbin -type f -perm /6000 | wc -l)"; \
+    echo "SUID_SGID_REMAINING=$remaining"; \
+    test "$remaining" -eq 0
+
 USER www-data
+
 EXPOSE 9000
+
 CMD ["php-fpm"]
+
+# Servidor web Nginx de produccion
+FROM nginx@sha256:2ffee964b2052318d42de4243ea2a4eca5d2260049f872a95f115987e80cc81e AS web
+
+USER root
+
+ARG WEB_SECURITY_REV=20261209
+RUN test -n $WEB_SECURITY_REV && apk update \
+    && apk upgrade \
+    && rm -rf /var/cache/apk/*
+
+COPY --from=app /var/www/html/public/ /var/www/html/public/
+
+RUN test -s /var/www/html/public/index.php \
+    && test -s /var/www/html/public/build/manifest.json \
+    && nginx -t
+
+EXPOSE 80

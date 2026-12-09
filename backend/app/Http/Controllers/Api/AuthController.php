@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -27,43 +28,45 @@ class AuthController extends Controller
             throw ValidationException::withMessages(['login' => ['Ingresa usuario o correo.']]);
         }
         $field = filter_var($login, FILTER_VALIDATE_EMAIL) ? 'email' : 'username';
-        $user = User::where($field, $login)->first();
+        return DB::transaction(function () use ($request, $data, $field, $login) {
+            $user = User::where($field, $login)->lockForUpdate()->first();
 
-        if (! $user || ! Hash::check($data['password'], $user->password)) {
-            $errorField = $request->filled('login') ? 'login' : 'email';
-            throw ValidationException::withMessages([
-                $errorField => ['Las credenciales proporcionadas son incorrectas.'],
+            if (! $user || ! Hash::check($data['password'], $user->password)) {
+                $errorField = $request->filled('login') ? 'login' : 'email';
+                throw ValidationException::withMessages([
+                    $errorField => ['Las credenciales proporcionadas son incorrectas.'],
+                ]);
+            }
+
+            // Las cuentas QA no se podrán utilizar en un entorno público aunque se copie la BD.
+            if (app()->environment('production') && str_ends_with(strtolower($user->email), '@ficha.test')) {
+                return response()->json(['message' => 'Cuenta de pruebas deshabilitada'], 403);
+            }
+
+            if (!$user->activo) {
+                return response()->json(['message' => 'Usuario desactivado'], 403);
+            }
+
+                    // Validar que el usuario tenga un rol asignado
+            if (!$user->hasAnyRole(['administrador', 'docente', 'estudiante'])) {
+                return response()->json(['message' => 'El usuario no tiene un rol asignado.'], 403);
+            }
+
+            $token = $user->createToken('auth_token')->plainTextToken;
+
+            return response()->json([
+                'access_token' => $token,
+                'token_type' => 'Bearer',
+                'user' => [
+                    'id' => $user->id,
+                    'name' => $user->name,
+                    'email' => $user->email,
+                    'rol' => $user->getRoleNames()->first(),
+                    'nivel_educativo' => $user->nivel_educativo,
+                    'curso' => $user->curso,
+                ]
             ]);
-        }
-
-        // Las cuentas QA no se podrán utilizar en un entorno público aunque se copie la BD.
-        if (app()->environment('production') && str_ends_with(strtolower($user->email), '@ficha.test')) {
-            return response()->json(['message' => 'Cuenta de pruebas deshabilitada'], 403);
-        }
-
-        if (isset($user->activo) && !$user->activo) {
-            return response()->json(['message' => 'Usuario desactivado'], 403);
-        }
-
-                // Validar que el usuario tenga un rol asignado
-        if ($user->roles->isEmpty()) {
-            return response()->json(['message' => 'El usuario no tiene un rol asignado.'], 403);
-        }
-
-        $token = $user->createToken('auth_token')->plainTextToken;
-
-        return response()->json([
-            'access_token' => $token,
-            'token_type' => 'Bearer',
-            'user' => [
-                'id' => $user->id,
-                'name' => $user->name,
-                'email' => $user->email,
-                'rol' => $user->getRoleNames()->first(),
-                'nivel_educativo' => $user->nivel_educativo,
-                'curso' => $user->curso,
-            ]
-        ]);
+        });
     }
 
     /** Devuelve los datos de la cuenta autenticada. */

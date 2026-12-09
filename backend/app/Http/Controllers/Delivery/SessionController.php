@@ -40,6 +40,8 @@ class SessionController extends Controller
             $request->session()->regenerateToken();
             throw ValidationException::withMessages(['login' => 'Cuenta inactiva o sin rol válido.']);
         }
+        $request->session()->put('auth.session_version', (string) $user->session_version);
+
         if ($user->hasRole('administrador')) {
             return redirect()->intended(route('admin.dashboard'));
         }

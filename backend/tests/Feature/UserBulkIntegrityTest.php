@@ -39,4 +39,21 @@ class UserBulkIntegrityTest extends TestCase {
  public function test_c18_roles(): void {$a=$this->account();$b=$this->account();$this->roles([$a,$b],['curso'=>'V4to'])->assertUnprocessable()->assertJsonValidationErrors('curso');foreach([$a,$b] as $u)$this->assertTrue($u->fresh()->hasRole('docente'));$this->assertSame(0,AuditEvent::count());$this->roles([$a,$b])->assertRedirect('/admin/roles-niveles');foreach([$a,$b] as $u){$this->assertTrue($u->fresh()->hasRole('estudiante'));$this->assertSame('3_medio',$u->fresh()->nivel_educativo);$this->assertSame('3.º Medio D',$u->fresh()->curso);$this->audit($u,'actualizar_roles_y_niveles');}}
  public function test_c19_tokens(): void {$u=$this->account();$other=$this->account();$u->createToken('qa');$other->createToken('qa');$this->bulkStatusRequest([$u],false)->assertRedirect('/admin/usuarios');$this->assertSame(0,$u->tokens()->count());$this->assertSame(1,$other->tokens()->count());}
  public function test_c20_audit(): void {$this->accepted([$this->row()]);$u=User::where('username','csvqa1')->firstOrFail();$this->bulkStatusRequest([$u],false)->assertRedirect('/admin/usuarios');$this->bulkStatusRequest([$u],false)->assertRedirect('/admin/usuarios');$this->audit($u,'desactivar_usuario');$this->bulkStatusRequest([$u],true)->assertRedirect('/admin/usuarios');$this->audit($u,'activar_usuario');$this->roles([$u],['rol'=>'docente'])->assertRedirect('/admin/roles-niveles');$this->audit($u,'actualizar_roles_y_niveles');$this->assertSame(4,AuditEvent::where('target_id',$u->id)->count());foreach(AuditEvent::where('target_id',$u->id)->get() as $e)$this->assertStringNotContainsString('ClaveSegura2026',$e->description);}
+
+ public function test_email09_csv_rejects_reserved_domain_in_production(): void {
+     $this->withoutMiddleware(\Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class);
+     $this->app->instance('env', 'production');
+     $this->rejected([$this->row(1, ['correo' => 'csvqa1@FICHA.TEST'])]);
+ }
+
+ public function test_email10_csv_reserved_domain_rejects_entire_batch(): void {
+     $this->withoutMiddleware(\Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class);
+     $this->app->instance('env', 'production');
+     $this->rejected([$this->row(1), $this->row(2, ['correo' => 'csvqa2@ficha.test'])]);
+ }
+
+ public function test_email11_csv_allows_reserved_domain_in_testing(): void {
+     $this->accepted([$this->row(1, ['correo' => 'csvqa1@ficha.test'])]);
+ }
+
 }

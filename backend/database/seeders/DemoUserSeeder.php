@@ -13,6 +13,11 @@ class DemoUserSeeder extends Seeder
 {
     public function run(): void
     {
+        if (!app()->environment(['local', 'testing'])) {
+            throw new \RuntimeException('Seeder de demostracion restringido a local/testing.');
+        }
+
+
         $usuarios = [
             ['admin@liceo.cl', 'Administrador Demo', User::ROL_ADMIN, null, null],
             ['docente@liceo.cl', 'Docente Demo', User::ROL_DOCENTE, null, null],

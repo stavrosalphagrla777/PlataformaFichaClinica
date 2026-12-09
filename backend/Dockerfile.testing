@@ -1,0 +1,46 @@
+ARG PHP_IMAGE=php:8.4.28-fpm-trixie@sha256:1327e83d244197daaedb1047a0517b9effc66313b3c99939c837fdc9d142d3ce
+
+FROM ${PHP_IMAGE} AS testing
+
+RUN apt-get update -o APT::Update::Error-Mode=any \
+    && apt-get install -y --no-install-recommends \
+       git unzip ca-certificates \
+       libzip-dev libpng-dev libicu-dev \
+       libjpeg62-turbo-dev libwebp-dev libfreetype-dev \
+       libsqlite3-dev \
+    && docker-php-ext-configure gd \
+       --with-jpeg --with-webp --with-freetype \
+    && docker-php-ext-install \
+       pdo_mysql pdo_sqlite zip gd bcmath intl \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+
+WORKDIR /var/www/html
+
+COPY composer.json composer.lock ./
+
+RUN composer install \
+    --no-interaction \
+    --prefer-dist \
+    --optimize-autoloader \
+    --no-scripts
+
+COPY . .
+
+RUN composer dump-autoload --optimize \
+    && php artisan package:discover --no-ansi \
+    && composer check-platform-reqs
+
+RUN mkdir -p \
+    storage/framework/cache/data \
+    storage/framework/sessions \
+    storage/framework/testing \
+    storage/framework/views \
+    storage/logs \
+    bootstrap/cache \
+    && chown -R www-data:www-data storage bootstrap/cache
+
+USER www-data
+
+CMD ["vendor/bin/phpunit"]

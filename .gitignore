@@ -1,0 +1,18 @@
+.env
+.env.*
+!.env.example
+!.env.production.example
+!.env.gcp.example
+/auth.json
+
+# Certificados y claves privadas de despliegue
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+secrets/
+
+# Plantillas de produccion sin secretos
+!/.env.production.app.example
+!/.env.production.db.example

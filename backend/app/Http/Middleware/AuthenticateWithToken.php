@@ -38,7 +38,7 @@ class AuthenticateWithToken
         if (
             !$user ||
             !$user->activo ||
-            $user->roles->isEmpty() ||
+            !$user->hasAnyRole(['administrador', 'docente', 'estudiante']) ||
             (
                 app()->environment('production') &&
                 str_ends_with(strtolower($user->email), '@ficha.test')

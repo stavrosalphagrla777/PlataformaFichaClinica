@@ -30,3 +30,12 @@ Homestead.yaml
 /.nova
 /.vscode
 /.zed
+/public/examenes/
+
+# Certificados y claves privadas de despliegue
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+secrets/

@@ -7,7 +7,9 @@ use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Password;
-use Illuminate\Support\Str;
+use App\Support\AccountAccessRevocation;
+use App\Models\User;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -40,16 +42,12 @@ class PasswordRecoveryController extends Controller
             'password' => 'required|string|confirmed|min:' . (app()->environment('production') ? 12 : 8),
         ]);
         $status = Password::reset($data, function ($user, $password) {
-            $user->forceFill([
-                'password' => Hash::make($password),
-                'remember_token' => Str::random(60),
-            ])->save();
-            $user->tokens()->delete();
-            if (config('session.driver') === 'database') {
-                \Illuminate\Support\Facades\DB::connection(config('session.connection'))
-                    ->table(config('session.table', 'sessions'))->where('user_id', $user->id)->delete();
-            }
-            event(new PasswordReset($user));
+            DB::transaction(function () use ($user, $password) {
+                $user = User::query()->lockForUpdate()->findOrFail($user->getKey());
+                $user->forceFill(['password' => Hash::make($password)])->save();
+                AccountAccessRevocation::revoke($user);
+                event(new PasswordReset($user));
+            });
         });
         if ($status !== Password::PASSWORD_RESET) {
             throw ValidationException::withMessages(['email' => 'El enlace es inválido o expiró. Solicita uno nuevo.']);

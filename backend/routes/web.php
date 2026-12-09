@@ -108,7 +108,7 @@ Route::middleware(['auth', 'role:administrador'])->group(function () {
 
 // --- AUTENTICACIÓN WEB ---
 Route::get('/login', [WebController::class, 'login'])->name('preview.login');
-Route::post('/login', [SessionController::class, 'store'])->middleware('throttle:10,1')->name('delivery.login.submit');
+Route::post('/login', [SessionController::class, 'store'])->middleware('throttle:clinical-login')->name('delivery.login.submit');
 Route::post('/logout', [SessionController::class, 'destroy'])->middleware('auth')->name('delivery.logout');
 Route::get('/iniciar-sesion', [WebController::class, 'login'])->name('login');
 

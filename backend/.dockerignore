@@ -7,3 +7,27 @@ storage/framework/cache/data/*
 storage/framework/sessions/*
 storage/framework/views/*
 node_modules
+auth.json
+storage/app
+public/examenes
+public/storage
+laravel-temp
+database/*.sqlite*
+bootstrap/cache/*.php
+storage/framework/testing/*
+storage/framework/cache/locks/*
+public/build
+public/hot
+.phpunit.result.cache
+.phpunit.cache
+phpunit.xml
+phpunit.xml.*
+tests/
+
+# Certificados y claves privadas de despliegue
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+secrets/

@@ -9,3 +9,20 @@ backend/storage/framework/cache/data/*
 backend/storage/framework/sessions/*
 backend/storage/framework/views/*
 backend/node_modules
+.env.*
+auth.json
+backend/auth.json
+backend/.env.*
+backend/storage/app
+backend/public/examenes
+backend/public/storage
+backend/laravel-temp
+backend/database/*.sqlite*
+
+# Certificados y claves privadas de despliegue
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+secrets/

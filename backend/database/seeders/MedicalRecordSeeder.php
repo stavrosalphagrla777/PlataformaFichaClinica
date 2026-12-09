@@ -11,6 +11,11 @@ class MedicalRecordSeeder extends Seeder
 {
     public function run(): void
     {
+        if (!app()->environment(['local', 'testing'])) {
+            throw new \RuntimeException('Seeder de demostracion restringido a local/testing.');
+        }
+
+
         // 1. Crear roles si no existen (por si el RoleSeeder no corrió antes)
         $adminRole = Role::firstOrCreate(['name' => 'administrador']);
         $docenteRole = Role::firstOrCreate(['name' => 'docente']);

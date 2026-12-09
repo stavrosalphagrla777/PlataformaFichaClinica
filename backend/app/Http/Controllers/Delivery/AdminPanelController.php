@@ -9,6 +9,8 @@ use App\Models\StudentCase;
 use App\Models\CaseEvaluation;
 use App\Models\AuditEvent;
 use App\Support\CourseAccess;
+use App\Support\AccountAccessRevocation;
+use App\Support\AdminMutationGuard;
 use App\Notifications\ClinicalAlert;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -161,6 +163,7 @@ class AdminPanelController extends Controller
                 'email',
                 'max:255',
                 Rule::unique('users', 'email')->ignore($user?->id),
+                app()->environment('production') ? 'not_regex:/@ficha\.test$/i' : 'string',
             ],
             'password' => [
                 $user ? 'nullable' : 'required',
@@ -243,6 +246,7 @@ class AdminPanelController extends Controller
         unset($data['rol']);
 
         $user = DB::transaction(function () use ($data, $role, $request) {
+            AdminMutationGuard::lock($request->user());
             $user = User::create($data);
             $user->syncRoles([$role]);
 
@@ -282,12 +286,23 @@ class AdminPanelController extends Controller
         }
 
         DB::transaction(function () use ($data, $role, $user, $request) {
+            AdminMutationGuard::lock($request->user());
+            $user = User::query()->lockForUpdate()->findOrFail($user->getKey());
+
+            if ($request->user()->is($user) && ($role !== 'administrador' || !(bool) ($data['activo'] ?? $user->activo))) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'rol' => 'No puedes desactivar tu cuenta ni retirar tu propio rol administrativo.',
+                ]);
+            }
+
             $roleChanged = !$user->hasRole($role) || $user->getRoleNames()->count() !== 1;
+            $passwordChanged = array_key_exists('password', $data);
+            $emailChanged = $user->email !== $data['email'];
             $user->update($data);
             $user->syncRoles([$role]);
 
-            if (!$user->activo || $roleChanged) {
-                $user->tokens()->delete();
+            if (!$user->activo || $roleChanged || $passwordChanged || $emailChanged) {
+                AccountAccessRevocation::revoke($user);
             }
 
             $this->record($request, 'actualizar_usuario', $user);
@@ -309,19 +324,23 @@ class AdminPanelController extends Controller
             ]);
         }
 
-        $user->update([
-            'activo' => !$user->activo,
-        ]);
+        DB::transaction(function () use ($request, $user) {
+            AdminMutationGuard::lock($request->user());
+            $user = User::query()->lockForUpdate()->findOrFail($user->getKey());
+            $user->update([
+                'activo' => !$user->activo,
+            ]);
 
-        if (!$user->activo) {
-            $user->tokens()->delete();
-        }
+            if (!$user->activo) {
+                AccountAccessRevocation::revoke($user);
+            }
 
-        $this->record(
-            $request,
-            $user->activo ? 'activar_usuario' : 'desactivar_usuario',
-            $user
-        );
+            $this->record(
+                $request,
+                $user->activo ? 'activar_usuario' : 'desactivar_usuario',
+                $user
+            );
+        });
 
         return back()->with('ok', 'Estado actualizado.');
     }
@@ -386,6 +405,7 @@ class AdminPanelController extends Controller
             $other = User::role('administrador')
                 ->where('activo', true)
                 ->whereNotIn('id', $willLose->pluck('id'))
+                ->when(app()->environment('production'), fn ($query) => $query->whereRaw('LOWER(email) NOT LIKE ?', ['%@ficha.test']))
                 ->exists();
 
             if (!$other) {
@@ -408,6 +428,7 @@ class AdminPanelController extends Controller
         ]);
 
         DB::transaction(function () use ($data, $request) {
+            AdminMutationGuard::lock($request->user());
             $users = User::whereIn('id', $data['ids'])
                 ->lockForUpdate()
                 ->get();
@@ -431,7 +452,7 @@ class AdminPanelController extends Controller
                 ]);
 
                 if (!$active) {
-                    $user->tokens()->delete();
+                    AccountAccessRevocation::revoke($user);
                 }
 
                 $this->record(
@@ -490,6 +511,7 @@ class AdminPanelController extends Controller
         }
 
         DB::transaction(function () use ($data, $request) {
+            AdminMutationGuard::lock($request->user());
             $users = User::whereIn('id', $data['ids'])
                 ->lockForUpdate()
                 ->get();
@@ -513,7 +535,7 @@ class AdminPanelController extends Controller
                         : null,
                 ]);
 
-                $user->tokens()->delete();
+                AccountAccessRevocation::revoke($user);
 
                 $this->record(
                     $request,
@@ -633,6 +655,7 @@ class AdminPanelController extends Controller
                         'email',
                         'max:255',
                         Rule::unique('users', 'email'),
+                        app()->environment('production') ? 'not_regex:/@ficha\.test$/i' : 'string',
                     ],
                     'contrasena' => [
                         'required',
@@ -710,6 +733,7 @@ class AdminPanelController extends Controller
         }
 
         DB::transaction(function () use ($rows, $request) {
+            AdminMutationGuard::lock($request->user());
             foreach ($rows as $row) {
                 $user = User::create([
                     'name' => $row['nombre'],
