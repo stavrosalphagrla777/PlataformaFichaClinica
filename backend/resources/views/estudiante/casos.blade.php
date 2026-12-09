@@ -35,10 +35,6 @@
         <div class="nav-title">CUENTA</div>
         @include('shared.notifications-link')
 
-        <a href="#" class="nav-link nav-disabled"
-           aria-disabled="true">
-            Mi perfil
-        </a>
 
         <form action="{{ route('delivery.logout') }}" method="POST">@csrf<button type="submit" class="nav-link" style="width:100%;border:0;background:transparent;text-align:left;cursor:pointer">Cerrar sesión</button></form>
 

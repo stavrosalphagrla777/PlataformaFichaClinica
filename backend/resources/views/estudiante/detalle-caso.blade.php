@@ -239,7 +239,6 @@
 
             <div class="nav-title">CUENTA</div>
 
-            <span class="nav-link nav-disabled">Mi perfil</span>
             <span class="nav-link nav-disabled">Cerrar sesión</span>
         </nav>
     </aside>
