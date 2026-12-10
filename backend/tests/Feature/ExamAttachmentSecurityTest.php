@@ -723,14 +723,13 @@ class ExamAttachmentSecurityTest extends TestCase
         $this->actingAs($admin)->getJson($this->qaTeacherFileUrl($r, $path))->assertOk();
     }
 
-    public function test_c30_unrelated_teacher_is_forbidden(): void
+    public function test_c30_unrelated_teacher_can_read(): void
     {
         config(['app.debug' => false]);
         [$a, $s, $r, $path] = $this->qaTeacherAttachment();
         $teacher = User::factory()->create(['activo' => true]);
         $teacher->assignRole('docente');
-        $denied = $this->actingAs($teacher)->getJson($this->qaTeacherFileUrl($r, $path))->assertForbidden();
-        $this->assertQa07PrivateDenial($denied, $path);
+        $this->actingAs($teacher)->getJson($this->qaTeacherFileUrl($r, $path))->assertOk()->assertHeader('Content-Type', 'application/pdf');
     }
 
     public function test_c31_student_is_forbidden(): void

@@ -38,11 +38,11 @@ class SubmissionNotificationIntegrityTest extends TestCase {
  public function test_b03_shared_case_and_admin(): void {
   [$o,$t,$s,$a,$base]=$this->scenario(false,true); $admin=$this->account('administrador'); $this->prepare($s,$a,$base); $this->postJson($base.'/entregar')->assertOk(); foreach([$o,$t,$admin] as $u) $this->assertSame(1,$u->notifications()->count()); $this->assertDatabaseCount('notifications',3);
  }
- public function test_b04_unrelated_accounts_excluded(): void {
-  [$o,$t,$s,$a,$base]=$this->scenario(); $other=$this->account('docente'); $peer=$this->account('estudiante',true,['nivel_educativo'=>'4_medio','curso'=>'4.º Medio C']); $this->prepare($s,$a,$base); $this->postJson($base.'/entregar')->assertOk(); foreach([$other,$peer,$s] as $u) $this->assertSame(0,$u->notifications()->count()); $this->assertDatabaseCount('notifications',1);
+ public function test_b04_all_teachers_notified_students_excluded(): void {
+  [$o,$t,$s,$a,$base]=$this->scenario(); $other=$this->account('docente'); $peer=$this->account('estudiante',true,['nivel_educativo'=>'4_medio','curso'=>'4.º Medio C']); $this->prepare($s,$a,$base); $this->postJson($base.'/entregar')->assertOk();  $this->assertSame(1,$other->notifications()->count()); foreach([$peer,$s] as $u) $this->assertSame(0,$u->notifications()->count()); $this->assertDatabaseCount('notifications',2);
  }
  public function test_b05_duplicate_submission(): void {
-  foreach([true,false] as $third){ [$o,$t,$s,$a,$base]=$this->scenario($third); $this->prepare($s,$a,$base,$third); $this->postJson($base.'/entregar')->assertOk(); $this->postJson($base.'/entregar')->assertStatus(423); $this->assertSame(1,$t->notifications()->count()); } $this->assertDatabaseCount('notifications',2);
+  foreach([true,false] as $third){ [$o,$t,$s,$a,$base]=$this->scenario($third); $this->prepare($s,$a,$base,$third); $this->postJson($base.'/entregar')->assertOk(); $this->postJson($base.'/entregar')->assertStatus(423); $this->assertSame(1,$t->notifications()->count()); } $this->assertDatabaseCount('notifications',3);
  }
  public function test_b06_expired_submission_no_alert(): void {
   [$o,$t,$s,$a,$base]=$this->scenario(true); $this->prepare($s,$a,$base,true); $this->travel(91)->minutes(); try { $this->postJson($base.'/entregar')->assertStatus(423); $this->assertDatabaseCount('notifications',0); } finally {$this->travelBack();}

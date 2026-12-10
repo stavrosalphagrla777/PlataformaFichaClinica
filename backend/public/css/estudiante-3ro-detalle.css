@@ -8,3 +8,12 @@
 .case-segmentario-item {border:1px solid #d8e5f2;background:#f7fbff;border-radius:10px;padding:16px;}
 .case-segmentario-item strong {display:block;color:#15517d;margin-bottom:8px;}
 @media(max-width:620px){.case-stage-grid-4to{grid-template-columns:1fr;}}
+
+/* Acciones juntas, con Volver conservando el extremo derecho del encabezado. */
+.page-heading > div:first-child { min-width:0; overflow-wrap:anywhere; }
+.case-heading-actions { display:flex; align-items:center; justify-content:flex-end; gap:10px; flex:0 0 auto; max-width:100%; flex-wrap:wrap; }
+.case-heading-actions .btn-secondary-link { white-space:nowrap; }
+.case-heading-actions .case-rubric-download { background:#075b9e; border-color:#075b9e; color:#fff; }
+.case-heading-actions .case-rubric-download:hover { background:#064778; }
+@media(max-width:950px) { .page-heading { flex-wrap:wrap; } .case-heading-actions { margin-left:auto; } }
+@media(max-width:700px) { .case-heading-actions { justify-content:flex-start; margin-left:0; } }

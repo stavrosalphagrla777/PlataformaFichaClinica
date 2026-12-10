@@ -85,7 +85,7 @@
             const edit = el('button', 'btn btn-secondary', 'Editar'); edit.type = 'button'; edit.addEventListener('click', () => editAssignment(a.id));
             const remove = el('button', 'btn btn-secondary', 'Eliminar'); remove.type = 'button'; remove.addEventListener('click', () => removeAssignment(a.id));
             const renew = el('button', 'btn btn-secondary', 'Renovar'); renew.type='button';renew.title='Prepara una nueva asignación del caso sin alterar las fichas anteriores.';renew.addEventListener('click',()=>renewAssignment(a.id));
-            wrap.append(edit, renew, remove); actions.append(wrap); tr.append(c, course, period, durationCell, statusCell, actions); body.append(tr);
+            wrap.append(edit, renew); if (a.puedeEliminar === true) wrap.append(remove); actions.append(wrap); tr.append(c, course, period, durationCell, statusCell, actions); body.append(tr);
         });
         $('assignmentCount').textContent = `${filtered.length} asignación(es) mostrada(s)`;
     }

@@ -10,7 +10,7 @@ use Illuminate\Http\Request;
 
 /**
  * Descarga de pautas PDF finalizadas según la relación del usuario con la ficha.
- * Restringe el acceso por rol/autoría/asignación y genera el archivo sin exponer borradores.
+ * Restringe el acceso por rol y propiedad del estudiante y genera el archivo sin exponer borradores.
  */
 class EvaluationPdfController extends Controller
 {
@@ -24,10 +24,7 @@ class EvaluationPdfController extends Controller
         $roleDocente=$user->hasRole('docente');
         $roleEstudiante=$user->hasRole('estudiante');
         $assigned=$record->assignment;
-        abort_unless($roleAdmin || ($roleDocente && (
-            (int)$assigned->docente_id === (int)$user->id ||
-            (int)$assigned->clinicalCase->docente_id === (int)$user->id
-        )) || ($roleEstudiante && (int)$record->estudiante_id === (int)$user->id), 403);
+        abort_unless($roleAdmin || $roleDocente || ($roleEstudiante && (int)$record->estudiante_id === (int)$user->id), 403);
         abort_unless($record->evaluation && $record->evaluation->estado === 'finalizada', 404, 'Esta evaluación aún no está finalizada.');
         $evaluator=User::find($record->evaluation->docente_id)?->name ?: 'No identificado';
         $content=(new ClinicalRubricPdf())->build($record,$evaluator);

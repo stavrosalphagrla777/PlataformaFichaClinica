@@ -190,7 +190,7 @@ class FourthYearDeliveryTest extends TestCase
         ]);
     }
 
-    public function test_teacher_cannot_review_or_evaluate_another_teachers_students(): void
+    public function test_teacher_can_review_and_evaluate_another_teachers_students(): void
     {
         $owner = $this->teacher();
 
@@ -208,9 +208,10 @@ class FourthYearDeliveryTest extends TestCase
 
         $otherTeacher = $this->teacher('otrodocente@prueba.cl');
 
+        $this->actingAs($otherTeacher)->getJson('/docente/fichas/datos')->assertOk()->assertJsonFragment(['id'=>$record->id]);
         $this->actingAs($otherTeacher)
             ->get('/docente/fichas/'.$record->id)
-            ->assertForbidden();
+            ->assertOk();
 
         $this->actingAs($otherTeacher)
             ->postJson(
@@ -220,7 +221,7 @@ class FourthYearDeliveryTest extends TestCase
                     'finalizar' => true,
                 ]
             )
-            ->assertForbidden();
+            ->assertOk();
     }
 
     public function test_case_cannot_be_started_after_assignment_deadline(): void

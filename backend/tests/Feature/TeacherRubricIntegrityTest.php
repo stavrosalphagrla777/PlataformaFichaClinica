@@ -52,12 +52,12 @@ class TeacherRubricIntegrityTest extends TestCase
         $this->actingAs($this->account())->postJson('/docente/rubricas',$p)->assertUnprocessable()->assertJsonValidationErrors('titulos.4');
         $this->assertDatabaseCount('evaluation_rubrics',0);
     }
-    public function test_c05_catalog_shared_cases_owned(): void {
+    public function test_c05_catalog_shared_cases(): void {
         $u=$this->account(); $v=$this->account(); $r=$this->rubric($v); $own=$this->clinical($u); $other=$this->clinical($v);
         $response=$this->actingAs($u)->get('/docente/rubricas')->assertOk();
         $this->assertTrue($response->viewData('rubrics')->contains('id',$r->id));
         $this->assertTrue($response->viewData('cases')->contains('id',$own->id));
-        $this->assertFalse($response->viewData('cases')->contains('id',$other->id));
+        $this->assertTrue($response->viewData('cases')->contains('id',$other->id));
     }
     public function test_c06_custom_detail_exact(): void {
         $u=$this->account(); $r=$this->rubric($u);
@@ -96,10 +96,10 @@ class TeacherRubricIntegrityTest extends TestCase
         $this->postJson('/docente/rubricas/casos/'.$c->id,['rubric_id'=>$r->id])->assertForbidden();
         $this->assertDatabaseCount('evaluation_rubrics',1);
     }
-    public function test_c12_owner_assigns_shared_rubric_and_foreign_cannot(): void {
+    public function test_c12_any_teacher_assigns_shared_rubric(): void {
         $u=$this->account(); $v=$this->account(); $c=$this->clinical($u); $r=$this->rubric($v);
-        $this->actingAs($v)->postJson('/docente/rubricas/casos/'.$c->id,['rubric_id'=>$r->id])->assertForbidden();
-        $this->assertNull($c->fresh()->rubric_id);
+        $this->actingAs($v)->post('/docente/rubricas/casos/'.$c->id,['rubric_id'=>$r->id])->assertRedirect();
+        $this->assertSame($r->id,$c->fresh()->rubric_id);
         $this->actingAs($u)->post('/docente/rubricas/casos/'.$c->id,['rubric_id'=>$r->id])->assertRedirect();
         $this->assertSame($r->id,$c->fresh()->rubric_id);
     }
@@ -117,5 +117,39 @@ class TeacherRubricIntegrityTest extends TestCase
         $before=$a->fresh()->getAttributes(); $recordBefore=$record->fresh()->getAttributes();
         $this->actingAs($u)->putJson('/docente/asignaciones/'.$id,array_replace($p,['rubric_id'=>$other->id]))->assertUnprocessable()->assertJsonValidationErrors('rubric_id');
         $this->assertSame($before,$a->fresh()->getAttributes()); $this->assertSame($recordBefore,$record->fresh()->getAttributes());
+    }
+    public function test_student_can_download_assigned_rubric_at_each_level_and_shift(): void {
+        $teacher=$this->account();
+        foreach (['3.º Medio D','V3ro','4.º Medio C','V4to'] as $course) {
+            $third=str_contains($course,'3');
+            $level=$third?'3.º medio':'4.º medio';
+            $case=$this->clinical($teacher);
+            $case->update(['nivel'=>$level,'servicio'=>$third?'Atención primaria (CESFAM)':'Servicio de urgencias']);
+            $caseRubric=$this->rubric($teacher,$level);
+            $caseRubric->update(['nombre'=>'Pauta caso QA']);
+            $case->update(['rubric_id'=>$caseRubric->id]);
+            $specific=$this->rubric($teacher,$level);
+            $specific->update(['nombre'=>'Pauta asignacion QA']);
+            $assignment=CaseAssignment::create(['clinical_case_id'=>$case->id,'docente_id'=>$teacher->id,'nivel'=>$level,'curso'=>$course,'inicio'=>now()->subHour(),'termino'=>now()->addDay(),'estado'=>'Activa','rubric_id'=>$specific->id]);
+            $student=$this->account('estudiante');
+            $student->update(['nivel_educativo'=>$third?'3_medio':'4_medio','curso'=>$course]);
+            $url=route('estudiante.rubrica.pdf',$assignment);
+            $this->actingAs($student)->get(route('preview.estudiante.caso',$case->codigo))->assertOk()->assertSee('Descargar rúbrica')->assertSee($url);
+            $this->checkPdf($url);
+            $this->get($url)->assertSee('Pauta asignacion QA',false);
+            $assignment->update(['rubric_id'=>null]);
+            $this->get($url)->assertSee('Pauta caso QA',false);
+            $case->update(['rubric_id'=>null]);
+            $this->checkPdf($url);
+            $record=StudentCase::create(['case_assignment_id'=>$assignment->id,'estudiante_id'=>$student->id,'started_at'=>now()->subMinutes(5),'submitted_at'=>now(),'estado'=>'Entregada']);
+            $assignment->update(['estado'=>'Inactiva']);
+            $this->get(route('estudiante.ficha',$record))->assertOk()->assertSee($url);
+            $this->checkPdf($url);
+            $peer=$this->account('estudiante');
+            $peer->update(['nivel_educativo'=>$third?'3_medio':'4_medio','curso'=>$course]);
+            $this->actingAs($peer)->get($url)->assertNotFound();
+            $peer->update(['curso'=>$third?'3.º Medio F':'4.º Medio G']);
+            $this->get($url)->assertForbidden();
+        }
     }
 }

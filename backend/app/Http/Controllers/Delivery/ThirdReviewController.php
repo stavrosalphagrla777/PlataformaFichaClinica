@@ -28,12 +28,7 @@ class ThirdReviewController extends Controller
 
         abort_unless($record->assignment->nivel === '3.º medio', 404);
 
-        abort_unless(
-            $request->user()->hasRole('administrador')
-                || (int) $record->assignment->clinicalCase->docente_id === (int) $request->user()->id
-                || (int) $record->assignment->docente_id === (int) $request->user()->id,
-            403
-        );
+        abort_unless($request->user()->hasAnyRole(['administrador', 'docente']), 403);
 
         return $record;
     }
@@ -49,18 +44,6 @@ class ThirdReviewController extends Controller
             ->whereHas(
                 'assignment.clinicalCase',
                 fn ($q) => $q->where('nivel', '3.º medio')
-            )
-            ->when(
-                !$request->user()->hasRole('administrador'),
-                fn ($q) => $q->where(fn ($s) =>
-                    $s->whereHas(
-                        'assignment',
-                        fn ($a) => $a->where('docente_id', $request->user()->id)
-                    )->orWhereHas(
-                        'assignment.clinicalCase',
-                        fn ($c) => $c->where('docente_id', $request->user()->id)
-                    )
-                )
             )
             ->latest()
             ->paginate(30);

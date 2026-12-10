@@ -1337,10 +1337,10 @@ class EvaluationIntegrityTest extends TestCase
         $this->actingAs($student)->get($this->pdfRoute($record))->assertOk();
     }
 
-    public function test_d07_unrelated_teacher_is_forbidden(): void
+    public function test_d07_unrelated_teacher_can_download(): void
     {
         [, , , $record] = $this->pdfScenario();
-        $this->actingAs($this->teacher())->get($this->pdfRoute($record))->assertForbidden();
+        $this->actingAs($this->teacher())->get($this->pdfRoute($record))->assertOk();
     }
 
     public function test_d08_other_student_is_forbidden(): void
@@ -1422,13 +1422,13 @@ class EvaluationIntegrityTest extends TestCase
         $this->assertSame(1, $student->notifications()->count());
     }
 
-    public function test_qa08_a04_foreign_teacher_forbidden(): void
+    public function test_qa08_a04_shared_teacher_can_save_draft(): void
     {
         [, $student, , $record] = $this->scenario('3.º medio');
         $foreign = $this->teacher();
-        $this->manualRequest($foreign, $record, [], true)->assertForbidden();
-        $this->evaluate($foreign, $record)->assertForbidden();
-        $this->assertDatabaseCount('case_evaluations', 0);
+        $this->manualRequest($foreign, $record, [], true)->assertRedirect();
+        $this->evaluate($foreign, $record)->assertOk();
+        $this->assertDatabaseCount('case_evaluations', 1);
         $this->assertSame(0, $student->notifications()->count());
     }
 

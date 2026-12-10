@@ -24,29 +24,12 @@ use Illuminate\Validation\ValidationException;
  */
 class TeacherController extends Controller
 {
-    /** Devuelve casos del autor, salvo el administrador; para indicadores privados. */
-    private function ownCases(Request $request)
-    {
-        return ClinicalCase::query()->when(
-            !$request->user()->hasRole('administrador'),
-            fn ($q) => $q->where('docente_id', $request->user()->id)
-        );
-    }
-
     /** Compone métricas, pendientes y evaluaciones visibles para el docente. */
     public function dashboard(Request $request)
     {
-        $ids = $this->ownCases($request)->pluck('id');
         $jornada = $request->query('jornada') === 'vespertino' ? 'vespertino' : 'diurno';
 
         $records = StudentCase::with('assignment.clinicalCase', 'evaluation', 'estudiante')
-            ->when(
-                !$request->user()->hasRole('administrador'),
-                fn ($q) => $q->where(fn ($inner) =>
-                    $inner->whereHas('assignment', fn ($a) => $a->whereIn('clinical_case_id', $ids))
-                        ->orWhereHas('assignment', fn ($a) => $a->where('docente_id', $request->user()->id))
-                )
-            )
             ->whereHas(
                 'estudiante',
                 fn ($q) => $jornada === 'vespertino'
@@ -80,7 +63,7 @@ class TeacherController extends Controller
             })
             ->all();
 
-        $cases = $this->ownCases($request)->latest()->get();
+        $cases = ClinicalCase::query()->latest()->get();
 
         return view('docente.dashboard', [
             'resumen' => [
@@ -287,26 +270,24 @@ class TeacherController extends Controller
         ]);
     }
 
-    /** Lista asignaciones propias (o todas para administrador). */
+    /** Lista asignaciones compartidas y permisos de eliminación por autoría. */
     public function assignmentIndex(Request $request)
     {
         return response()->json([
             'data' => CaseAssignment::with('clinicalCase.rubric', 'rubric')
-                ->when(
-                    !$request->user()->hasRole('administrador'),
-                    fn ($q) => $q->where('docente_id', $request->user()->id)
-                )
                 ->latest()
                 ->get()
-                ->map(fn ($a) => $this->assignmentPayload($a))
+                ->map(fn ($a) => $this->assignmentPayload($a, $request))
         ]);
     }
 
     /** Convierte una asignación en datos del frontend, con duración efectiva. */
-    private function assignmentPayload(CaseAssignment $a): array
+    private function assignmentPayload(CaseAssignment $a, Request $request): array
     {
         return [
             'id' => $a->id,
+            'puedeEliminar' => $request->user()->hasRole('administrador')
+                || (int) $a->docente_id === (int) $request->user()->id,
             'codigo' => $a->clinicalCase->codigo,
             'casoTexto' => $a->clinicalCase->codigo.' · '.$a->clinicalCase->titulo,
             'nivel' => $a->nivel,
@@ -435,7 +416,7 @@ class TeacherController extends Controller
         $data['clinical_case_id'] = $case->id;
 
         // La asignación pertenece al usuario que la crea (aunque el caso sea ajeno).
-        $data['docente_id'] = $request->user()->id;
+        $data['docente_id'] = $current ? $current->docente_id : $request->user()->id;
 
         return $data;
     }
@@ -458,18 +439,14 @@ class TeacherController extends Controller
         $assignment->load('clinicalCase');
 
         return response()->json([
-            'data' => $this->assignmentPayload($assignment)
+            'data' => $this->assignmentPayload($assignment, $request)
         ], 201);
     }
 
     /** Modifica asignación autorizada y registra la modificación. */
     public function assignmentUpdate(Request $request, CaseAssignment $assignment)
     {
-        abort_unless(
-            $request->user()->hasRole('administrador')
-                || $assignment->docente_id === $request->user()->id,
-            403
-        );
+        abort_unless($request->user()->hasAnyRole(['administrador', 'docente']), 403);
 
         $data = $this->validatedAssignment($request, $assignment);
 
@@ -482,7 +459,7 @@ class TeacherController extends Controller
         $assignment->load('clinicalCase');
 
         return response()->json([
-            'data' => $this->assignmentPayload($assignment)
+            'data' => $this->assignmentPayload($assignment, $request)
         ]);
     }
 
@@ -491,7 +468,7 @@ class TeacherController extends Controller
     {
         abort_unless(
             $request->user()->hasRole('administrador')
-                || $assignment->docente_id === $request->user()->id,
+                || (int) $assignment->docente_id === (int) $request->user()->id,
             403
         );
 

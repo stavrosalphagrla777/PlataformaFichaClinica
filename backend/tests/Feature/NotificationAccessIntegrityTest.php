@@ -51,4 +51,13 @@ class NotificationAccessIntegrityTest extends TestCase {
  public function test_d12_unsafe_backslash_redirect_rejected(): void {
   $u=$this->account(); $n=$this->notice($u,'/\\example.invalid/path'); $this->actingAs($u)->post($this->read($n))->assertRedirect(route('notifications.index'));
  }
+ public function test_notifications_include_navigation_and_header_for_each_role(): void {
+  foreach (['estudiante','docente','administrador'] as $role) {
+   $u=$this->account(); $u->syncRoles([Role::findOrCreate($role,'web')]);
+   $response=$this->actingAs($u)->get('/notificaciones')->assertOk()->assertSee('id="sidebar"',false)->assertSee('class="topbar"',false)->assertSee('id="menuToggle"',false)->assertSee($u->name)->assertSee('id="fichaBell"',false);
+   if ($role==='administrador') $response->assertSee('Gestión de usuarios');
+   if ($role==='docente') $response->assertSee('Revisión de fichas')->assertDontSee('Gestión de usuarios');
+   if ($role==='estudiante') $response->assertSee('Mis casos clínicos')->assertDontSee('Revisión de fichas');
+  }
+ }
 }

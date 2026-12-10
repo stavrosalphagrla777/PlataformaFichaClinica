@@ -264,3 +264,21 @@
         flex-shrink: 0;
     }
 }
+
+/* En anchos intermedios, conservar los controles alineados sin desbordar. */
+@media (max-width: 1100px) {
+    .page-heading:has(> #tiempoRestante):has(> a.btn.btn-secondary) {
+        flex-wrap: wrap;
+        gap: 12px;
+    }
+    .page-heading:has(> #tiempoRestante) > #tiempoRestante {
+        max-width: 100%;
+        box-sizing: border-box;
+        overflow-wrap: anywhere;
+        order: 1;
+    }
+    .page-heading:has(> #tiempoRestante) > a.btn.btn-secondary {
+        order: 2;
+        flex-shrink: 0;
+    }
+}

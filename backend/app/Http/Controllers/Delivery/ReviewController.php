@@ -32,14 +32,7 @@ class ReviewController extends Controller
             'evaluation'
         );
 
-        abort_unless(
-            $request->user()->hasRole('administrador') ||
-            (
-                (int) $record->assignment->clinicalCase->docente_id === (int) $request->user()->id ||
-                (int) $record->assignment->docente_id === (int) $request->user()->id
-            ),
-            403
-        );
+        abort_unless($request->user()->hasAnyRole(['administrador', 'docente']), 403);
 
         return $record;
     }
@@ -54,20 +47,6 @@ class ReviewController extends Controller
             'sections',
             'evaluation'
         )
-            ->when(
-                !$request->user()->hasRole('administrador'),
-                fn ($q) => $q->where(
-                    fn ($inner) => $inner
-                        ->whereHas(
-                            'assignment.clinicalCase',
-                            fn ($case) => $case->where('docente_id', $request->user()->id)
-                        )
-                        ->orWhereHas(
-                            'assignment',
-                            fn ($assignment) => $assignment->where('docente_id', $request->user()->id)
-                        )
-                )
-            )
             ->latest()
             ->get();
 

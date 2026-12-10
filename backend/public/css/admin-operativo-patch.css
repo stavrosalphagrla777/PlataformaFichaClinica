@@ -7,7 +7,9 @@
 .form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:18px;margin-bottom:23px}
 .form-grid label{display:block;font-size:13px;font-weight:650;color:#41566b;margin:0 0 8px}
 .form-grid input,.form-grid select{width:100%}
-button:not(.menu-toggle):not(.nav-link),a.btn{font:inherit;display:inline-block;background:#075b9e;border:1px solid #075b9e;color:#fff;border-radius:8px;padding:10px 14px;cursor:pointer;text-decoration:none;font-size:13px;font-weight:600}
+button:not(.menu-toggle):not(.nav-link):where(:not(.ficha-bell button)),a.btn{font:inherit;display:inline-block;background:#075b9e;border:1px solid #075b9e;color:#fff;border-radius:8px;padding:10px 14px;cursor:pointer;text-decoration:none;font-size:13px;font-weight:600}
+/* La campana y su desplegable conservan los estilos compartidos. */
+.ficha-bell button{font:inherit}
 button.secondary,a.btn.secondary{color:#075b9e;background:#eef6ff;border-color:#d4e3f0}
 button.danger{background:#b42334;border-color:#b42334}
 .toolbar a.btn,.actions a.btn{line-height:1.4}.panel.table-wrap{overflow-x:auto}.table-wrap{overflow-x:auto}

@@ -82,11 +82,13 @@ class TeacherAssignmentIntegrityTest extends TestCase
         $this->assertSame(35,$a->effectiveDuration()); $this->assertSame(35,$a->duracion_minutos);
         $this->assertEquals(90,$c->fresh()->duracion);
     }
-    public function test_b13_assignment_listing_is_private(): void {
+    public function test_b13_assignment_listing_is_shared_with_delete_permissions(): void {
         $u=$this->account(); $v=$this->account(); $c=$this->clinical($u);
         $a=$this->createAssignment($u,$c); $b=$this->createAssignment($v,$c,['curso'=>'4.º Medio G']);
         foreach ([[$u,$a],[$v,$b]] as [$teacher,$own]) {
-            $this->actingAs($teacher)->getJson('/docente/asignaciones/datos')->assertOk()->assertJsonCount(1,'data')->assertJsonPath('data.0.id',$own->id);
+            $rows=collect($this->actingAs($teacher)->getJson('/docente/asignaciones/datos')->assertOk()->assertJsonCount(2,'data')->json('data'))->keyBy('id');
+            $this->assertTrue($rows[$own->id]['puedeEliminar']);
+            $this->assertFalse($rows[$own->id===$a->id?$b->id:$a->id]['puedeEliminar']);
         }
     }
     public function test_b14_owner_can_edit(): void {
@@ -94,10 +96,12 @@ class TeacherAssignmentIntegrityTest extends TestCase
         $this->putJson('/docente/asignaciones/'.$a->id,$this->payload($c,['duracion'=>45]))->assertOk();
         $this->assertSame(45,$a->fresh()->effectiveDuration()); $this->assertDatabaseCount('case_assignments',1);
     }
-    public function test_b15_foreign_edit_forbidden(): void {
+    public function test_b15_shared_edit_preserves_creator(): void {
         $u=$this->account(); $v=$this->account(); $c=$this->clinical($u); $a=$this->createAssignment($u,$c); $before=$a->fresh()->getAttributes();
-        $this->actingAs($v)->putJson('/docente/asignaciones/'.$a->id,$this->payload($c,['duracion'=>45]))->assertForbidden();
-        $this->assertSame($before,$a->fresh()->getAttributes());
+        $this->actingAs($v)->putJson('/docente/asignaciones/'.$a->id,$this->payload($c,['duracion'=>45]))->assertOk();
+        $this->assertSame(45,$a->fresh()->effectiveDuration());
+        $this->assertSame($u->id,$a->fresh()->docente_id);
+        $this->deleteJson('/docente/asignaciones/'.$a->id)->assertForbidden();
     }
     public function test_b16_started_record_protects_assignment(): void {
         $u=$this->account(); $c=$this->clinical($u); $a=$this->createAssignment($u,$c); $student=$this->account('estudiante');

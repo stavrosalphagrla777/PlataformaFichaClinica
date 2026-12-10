@@ -53,8 +53,8 @@ class EvaluationNotificationIntegrityTest extends TestCase {
  public function test_c06_invalid_final_no_alert(): void {
   [$t,$s,$r]=$this->delivered(); $this->evaluate($t,$r,['criterios'=>array_fill(0,9,'pendiente')])->assertUnprocessable(); $this->assertSame(0,$s->notifications()->count());
  }
- public function test_c07_foreign_teacher_no_alert(): void {
-  [$t,$s,$r]=$this->delivered(); $this->evaluate($this->account('docente'),$r)->assertForbidden(); $this->assertSame(0,$s->notifications()->count());
+ public function test_c07_shared_teacher_final_sends_alert(): void {
+  [$t,$s,$r]=$this->delivered(); $this->evaluate($this->account('docente'),$r)->assertOk(); $this->assertSame(1,$s->notifications()->count());
  }
  public function test_c08_exact_record_and_private_payload(): void {
   [$t,$s,$r,$a]=$this->delivered(); $peer=$this->account('estudiante',true,['nivel_educativo'=>'4_medio','curso'=>'4.º Medio C']); $this->evaluate($t,$r)->assertOk(); $n=$s->notifications()->sole(); $this->assertSame(0,$peer->notifications()->count()); $this->assertSame('Ficha evaluada',$n->data['titulo']); $this->assertSame('Tu ficha del caso '.$a->clinicalCase->codigo.' ya tiene una evaluación disponible.',$n->data['mensaje']); $this->assertNull($n->read_at); $this->assertSame(1,$s->unreadNotifications()->count()); $this->assertSame('/estudiante/ficha/'.$r->id,$n->data['url']);

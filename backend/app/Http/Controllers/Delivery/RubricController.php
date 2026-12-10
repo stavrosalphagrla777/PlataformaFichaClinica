@@ -4,6 +4,9 @@ namespace App\Http\Controllers\Delivery;
 use App\Http\Controllers\Controller;
 use App\Models\EvaluationRubric;
 use App\Models\ClinicalCase;
+use App\Models\CaseAssignment;
+use App\Support\ThirdYear;
+use App\Support\FourthYear;
 use App\Support\ClinicalRubricPdf;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -17,7 +20,6 @@ class RubricController extends Controller
     public function index(Request $request)
     {
         $cases = ClinicalCase::query()
-            ->when(!$request->user()->hasRole('administrador'), fn ($q)=>$q->where('docente_id',$request->user()->id))
             ->orderBy('codigo')->get();
         return view('docente.rubricas', [
             'rubrics'=>EvaluationRubric::with('docente')->latest()->get(),
@@ -74,6 +76,33 @@ class RubricController extends Controller
         return $this->templatePdf('Pauta predeterminada - '.$level,$level,ClinicalRubricPdf::defaultCriteria($level),'Ficha Clínica TP');
     }
 
+    /** Descarga la pauta sin respuestas de una asignación accesible al estudiante. */
+    public function studentPdf(Request $request, CaseAssignment $assignment)
+    {
+        $user = $request->user();
+        abort_unless($user->hasRole('estudiante'), 403);
+        $third = $assignment->nivel === '3.º medio';
+        abort_unless($third ? ThirdYear::isThirdYear($user) : FourthYear::isFourthYear($user), 403);
+        abort_unless(FourthYear::matchesCourse($user->curso, $assignment->curso), 403);
+
+        $visible = $third ? ThirdYear::assignmentsFor($user) : FourthYear::assignmentsFor($user);
+        $record = $assignment->studentCases()->where('estudiante_id', $user->id)->with('evaluation')->first();
+        abort_unless($record || $visible->whereKey($assignment->id)->exists(), 404);
+
+        $assignment->loadMissing('rubric.docente', 'clinicalCase.rubric.docente');
+        $rubric = $assignment->rubric ?? $assignment->clinicalCase->rubric;
+        $criteria = $record?->evaluation?->rubrica_criterios;
+        if (!is_array($criteria) || count($criteria) !== 9) {
+            $criteria = $rubric?->criterios ?? ClinicalRubricPdf::defaultCriteria($assignment->nivel);
+        }
+        return $this->templatePdf(
+            $rubric?->nombre ?? 'Pauta predeterminada - '.$assignment->nivel,
+            $assignment->nivel,
+            $criteria,
+            $rubric?->docente?->name ?? 'Ficha Clínica TP'
+        );
+    }
+
     private function templatePdf(string $nombre,string $nivel,array $criterios,string $autor)
     {
         $content=(new ClinicalRubricPdf())->buildTemplate($nombre,$nivel,$criterios,$autor);
@@ -89,7 +118,7 @@ class RubricController extends Controller
 
     public function assign(Request $request, ClinicalCase $case)
     {
-        abort_unless($request->user()->hasRole('administrador') || (int)$case->docente_id===(int)$request->user()->id,403);
+        abort_unless($request->user()->hasAnyRole(['administrador', 'docente']),403);
         $data=$request->validate(['rubric_id'=>'nullable|integer|exists:evaluation_rubrics,id']);
         $rubric=isset($data['rubric_id']) ? EvaluationRubric::findOrFail($data['rubric_id']) : null;
         if($rubric && $rubric->nivel!==$case->nivel)
