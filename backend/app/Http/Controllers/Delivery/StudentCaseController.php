@@ -202,6 +202,14 @@ class StudentCaseController extends Controller
                 if (! $record) {
                     throw $exception;
                 }
+            } catch (\Illuminate\Database\QueryException $exception) {
+                $info = $exception->errorInfo;
+                if (($info[0] ?? null) === '23000'
+                    && (int) ($info[1] ?? 0) === 1452
+                    && str_contains((string) ($info[2] ?? ''), 'CONSTRAINT `student_cases_case_assignment_id_foreign`')) {
+                    abort(409, 'La asignación ya no está disponible. Actualiza Mis casos.');
+                }
+                throw $exception;
             }
         }
 

@@ -145,4 +145,80 @@ class TeacherCaseIntegrityTest extends TestCase
         $this->actingAs($u)->postJson('/docente/casos',array_replace($this->payload(),['servicio'=>'Atención primaria (CESFAM)']))->assertUnprocessable();
         $this->assertDatabaseCount('clinical_cases',0);
     }
+
+    public function test_a13_owner_cannot_delete_case_with_foreign_assignment(): void
+    {
+        $owner = $this->account(); $other = $this->account();
+        $case = $this->clinical($owner);
+        $foreign = $this->assignment($case);
+        $foreign->update(['docente_id' => $other->id]);
+        $this->actingAs($owner)->deleteJson('/docente/casos/'.$case->id)->assertForbidden();
+        $this->assertDatabaseHas('clinical_cases', ['id' => $case->id]);
+        $this->assertDatabaseHas('case_assignments', ['id' => $foreign->id, 'docente_id' => $other->id]);
+    }
+
+    public function test_a14_mixed_assignments_prevent_case_deletion(): void
+    {
+        $owner = $this->account(); $other = $this->account();
+        $case = $this->clinical($owner);
+        $own = $this->assignment($case);
+        $foreign = $this->assignment($case);
+        $foreign->update(['docente_id' => $other->id, 'curso' => 'V4to']);
+        $this->actingAs($owner)->deleteJson('/docente/casos/'.$case->id)->assertForbidden();
+        $this->assertDatabaseHas('clinical_cases', ['id' => $case->id]);
+        $this->assertDatabaseHas('case_assignments', ['id' => $own->id, 'docente_id' => $owner->id]);
+        $this->assertDatabaseHas('case_assignments', ['id' => $foreign->id, 'docente_id' => $other->id]);
+    }
+
+    public function test_a15_catalog_disables_deletion_with_foreign_assignment(): void
+    {
+        $owner = $this->account(); $other = $this->account();
+        $case = $this->clinical($owner);
+        $this->assignment($case)->update(['docente_id' => $other->id]);
+        $this->actingAs($owner)->get('/docente/casos')->assertOk()
+            ->assertViewHas('casos', function ($rows) use ($case) {
+                $row = collect($rows)->firstWhere('id', $case->id);
+                return $row !== null && $row['creadoPorMi'] === true && $row['puedeEliminar'] === false;
+            });
+    }
+
+    public function test_a16_catalog_disables_deletion_with_started_record(): void
+    {
+        $owner = $this->account(); $student = $this->account('estudiante');
+        $case = $this->clinical($owner); $assignment = $this->assignment($case);
+        StudentCase::create(['case_assignment_id' => $assignment->id, 'estudiante_id' => $student->id,
+            'started_at' => now(), 'estado' => 'En desarrollo']);
+        $this->actingAs($owner)->get('/docente/casos')->assertOk()
+            ->assertViewHas('casos', function ($rows) use ($case) {
+                $row = collect($rows)->firstWhere('id', $case->id);
+                return $row !== null && $row['creadoPorMi'] === true && $row['puedeEliminar'] === false;
+            });
+    }
+
+    public function test_a17_rejected_deletion_preserves_all_records(): void
+    {
+        $owner = $this->account(); $other = $this->account(); $student = $this->account('estudiante');
+        $case = $this->clinical($owner); $own = $this->assignment($case);
+        $foreign = $this->assignment($case);
+        $foreign->update(['docente_id' => $other->id, 'curso' => 'V4to']);
+        $record = StudentCase::create(['case_assignment_id' => $foreign->id, 'estudiante_id' => $student->id,
+            'started_at' => now(), 'estado' => 'En desarrollo']);
+        $models = [$case, $own, $foreign, $record];
+        $before = array_map(fn ($model) => $model->fresh()->getAttributes(), $models);
+        $this->actingAs($owner)->deleteJson('/docente/casos/'.$case->id)->assertForbidden();
+        foreach ($models as $i => $model) {
+            $this->assertNotNull($model->fresh());
+            $this->assertSame($before[$i], $model->fresh()->getAttributes());
+        }
+    }
+
+    public function test_a18_rejected_deletion_does_not_log_success(): void
+    {
+        $owner = $this->account(); $other = $this->account();
+        $case = $this->clinical($owner);
+        $this->assignment($case)->update(['docente_id' => $other->id]);
+        $this->actingAs($owner)->deleteJson('/docente/casos/'.$case->id)->assertForbidden();
+        $this->assertDatabaseMissing('audit_events', ['action' => 'eliminar_caso']);
+        $this->assertDatabaseMissing('audit_events', ['action' => 'eliminar_asignacion']);
+    }
 }

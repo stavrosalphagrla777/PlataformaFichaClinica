@@ -112,6 +112,12 @@ class TeacherController extends Controller
         // El catálogo de casos es compartido entre docentes y administradores.
         // Las operaciones destructivas siguen controladas por autoría y rol.
         $casos = ClinicalCase::with('docente:id,name')
+            ->withExists([
+                'assignments as has_foreign_assignments' => fn ($query) =>
+                    $query->where('docente_id', '!=', $request->user()->id),
+                'assignments as has_started_records' => fn ($query) =>
+                    $query->whereHas('studentCases'),
+            ])
             ->latest()
             ->get()
             ->map(fn ($case) => [
@@ -129,8 +135,14 @@ class TeacherController extends Controller
                 'esi' => $case->esi,
                 'creadoPor' => $case->docente?->name ?? 'Usuario no disponible',
                 'creadoPorMi' => (int) $case->docente_id === (int) $request->user()->id,
-                'puedeEliminar' => $request->user()->hasRole('administrador')
-                    || (int) $case->docente_id === (int) $request->user()->id,
+                'puedeEliminar' => !$case->has_started_records
+                    && (
+                        $request->user()->hasRole('administrador')
+                        || (
+                            (int) $case->docente_id === (int) $request->user()->id
+                            && !$case->has_foreign_assignments
+                        )
+                    ),
             ])
             ->all();
 
@@ -140,7 +152,8 @@ class TeacherController extends Controller
     /**
      * Solo el autor o un administrador puede eliminar un caso.
      * Si existe alguna ficha iniciada, se rechaza para proteger respuestas y evaluaciones.
-     * Asignaciones sin fichas se eliminan junto con el caso, de forma atómica.
+     * Las asignaciones ajenas impiden eliminar el caso, salvo para administradores.
+     * Las asignaciones autorizadas sin fichas se eliminan de forma atómica.
      */
     public function destroy(Request $request, ClinicalCase $case)
     {
@@ -155,6 +168,19 @@ class TeacherController extends Controller
 
         DB::transaction(function () use ($case, $request, $removedCode) {
             $locked = ClinicalCase::whereKey($case->id)->lockForUpdate()->firstOrFail();
+
+            $assignments = $locked->assignments()
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get();
+
+            abort_unless(
+                $request->user()->hasRole('administrador')
+                    || !$assignments->contains(fn ($assignment) =>
+                        (int) $assignment->docente_id !== (int) $request->user()->id),
+                403,
+                'No puedes eliminar un caso que contiene asignaciones creadas por otros docentes.'
+            );
 
             // Evita borrar trabajo realizado por estudiantes, incluso si fue evaluado.
             if ($locked->assignments()->whereHas('studentCases')->exists()) {
@@ -427,7 +453,17 @@ class TeacherController extends Controller
         $data = $this->validatedAssignment($request);
 
         $assignment = DB::transaction(function () use ($request, $data) {
-            $assignment = CaseAssignment::create($data);
+            try {
+                $assignment = CaseAssignment::create($data);
+            } catch (\Illuminate\Database\QueryException $exception) {
+                $info = $exception->errorInfo;
+                if (($info[0] ?? null) === '23000'
+                    && (int) ($info[1] ?? 0) === 1452
+                    && str_contains((string) ($info[2] ?? ''), 'CONSTRAINT `case_assignments_clinical_case_id_foreign`')) {
+                    abort(409, 'El caso ya no está disponible. Actualiza el listado e inténtalo nuevamente.');
+                }
+                throw $exception;
+            }
 
             ActivityAudit::assignment($request->user(), $assignment, 'asignar_caso');
 
